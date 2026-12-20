@@ -68,24 +68,31 @@ def evaluation_interrupts(request_stop=None):
 
 
 def _terminate_group(process):
+    terminate_orphan_group(process.pid, leader=process)
+    process.wait()
+
+
+def terminate_orphan_group(pgid, *, leader=None):
     # A model can spawn GPU workers. Reap the group even if the leader exits first.
+    if pgid <= 1 or pgid == os.getpgrp():
+        raise ValueError("Expected a private policy process group")
     deadline = monotonic() + 2
     with suppress(ProcessLookupError):
-        os.killpg(process.pid, signal.SIGTERM)
-        with suppress(subprocess.TimeoutExpired):
-            process.wait(timeout=2)
+        os.killpg(pgid, signal.SIGTERM)
+        if leader is not None:
+            with suppress(subprocess.TimeoutExpired):
+                leader.wait(timeout=2)
         # Allow the same grace period for children. On macOS a dying group
         # can briefly be visible to killpg but have no signalable members.
         while monotonic() < deadline:
             with suppress(PermissionError):
-                os.killpg(process.pid, 0)
+                os.killpg(pgid, 0)
             sleep(0.05)
-        os.killpg(process.pid, signal.SIGKILL)
-    process.wait()
+        os.killpg(pgid, signal.SIGKILL)
 
 
 @contextmanager
-def policy_worker(command, episodes, timeout_s, *, stop=None):
+def policy_worker(command, episodes, timeout_s, *, stop=None, group_file=None):
     """Run one policy. With episodes=None the examiner decides when to stop."""
     if stop is not None:
         stop()
@@ -140,10 +147,15 @@ def policy_worker(command, episodes, timeout_s, *, stop=None):
             host.settimeout(timeout_s)
             try:
                 host.sendall((json.dumps(payload) + "\n").encode())
-                if multi and receive_ack(deadline) != b"1":
-                    raise RuntimeError(f"Policy exited before completing round {round_number}")
+                if multi:
+                    ack = receive_ack(deadline)
+                    if ack == b"R" and episodes is None:
+                        return False
+                    if ack != b"1":
+                        raise RuntimeError(f"Policy exited before completing round {round_number}")
                 if round_number == episodes:
                     finish(deadline)
+                return True
             except (TimeoutError, subprocess.TimeoutExpired) as exc:
                 terminate()  # Reap before the examiner attempts any further RPCs.
                 raise TimeoutError(
@@ -154,6 +166,8 @@ def policy_worker(command, episodes, timeout_s, *, stop=None):
                 raise
 
         try:
+            if group_file is not None:
+                group_file.write_text(str(process.pid))
             if stop is not None:
                 stop.terminate = terminate
                 stop()
@@ -165,5 +179,7 @@ def policy_worker(command, episodes, timeout_s, *, stop=None):
                     raise TimeoutError(f"Policy exceeded {timeout_s:g}s during shutdown") from exc
         finally:
             terminate()
+            if group_file is not None:
+                group_file.unlink(missing_ok=True)
             if stop is not None:
                 stop.terminate = None

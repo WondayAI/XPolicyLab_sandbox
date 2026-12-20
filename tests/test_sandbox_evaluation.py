@@ -212,6 +212,7 @@ class SandboxEvaluationTests(unittest.TestCase):
                 self.assertEqual(cfg["env_cfg_type"], "arx_x5")
                 self.assertEqual((cfg["seed"], cfg["seeds"], cfg["num_envs"]), (9, [9, 12], 2))
                 self.assertEqual(policy.model.action_dim, 14)
+                self.assertEqual((policy.model.env_cfg_type, policy.model.batch_size), ("arx_x5", 2))
                 self.assertEqual(policy.model.action_spec, env.action_spec)
                 self.assertEqual(policy.model.robot_action_dim_info, {"arm_dim": [6, 6], "ee_dim": [1, 1]})
                 self.assertFalse(hasattr(env, "take_action_batch"))
@@ -355,7 +356,8 @@ class SandboxEvaluationTests(unittest.TestCase):
         rpc.capabilities.return_value = {"max_slots": 10}
         rpc.create_session.return_value = {"task_specs": [{"env_cfg_type": "arx_x5"}] * 2, "num_envs": 2}
         rpc.reset.return_value = {"seeds": [7, 7], "max_steps_per_env": [3, 3]}
-        rpc.finish.return_value = {"scores": [0.5, 1.0], "dones": [True, True], "step_counts": [3, 2]}
+        rpc.finish.return_value = {"scores": [0.5, 1.0], "goal_success": [False, True],
+                                   "dones": [True, True], "step_counts": [3, 3], "summary": {}}
         grant = SessionAuth("unused", "unused", "grant", 9999999999)
         with patch("XPolicyLab.evaluation.examiner.connect_rpc", return_value=nullcontext(rpc)), \
              patch("XPolicyLab.evaluation.examiner.policy_worker", return_value=nullcontext(Mock())), \
@@ -398,9 +400,11 @@ class SandboxEvaluationTests(unittest.TestCase):
         args = SimpleNamespace(mode="debug", benchmark="RoboDojo", task="align_blocks", robot="arx_x5",
                                num_envs=2, max_steps=3, seed=7, episodes=1, timeout_s=10, command=["unused"])
         grant = SessionAuth("unused", "unused", "grant", 9999999999)
-        valid = {"dones": [True, True], "step_counts": [3, 3], "scores": [1.0, 1.0]}
+        valid = {"dones": [True, True], "goal_success": [True, True],
+                 "step_counts": [3, 3], "scores": [1.0, 1.0]}
         for bad in (None, {"scores": [1.0]}, {"scores": [0, float("nan")]},
-                    {"step_counts": [0, 3]}, {"step_counts": [4, 3]}, {"dones": [True, False]},
+                    {"step_counts": [0, 3]}, {"step_counts": [2, 3]}, {"step_counts": [4, 3]},
+                    {"dones": [True, False]}, {"scores": [True, 0.0]},
                     {"summary": {"invalid_env_ids": [0]}}, {"summary": {"valid_count": 1}}):
             with self.subTest(bad=bad), DemoSourceRobotEnv() as env, \
                  patch("XPolicyLab.evaluation.examiner.connect_rpc", return_value=nullcontext(env)), \
@@ -435,6 +439,9 @@ class SandboxEvaluationTests(unittest.TestCase):
         layouts, active, targets = [], [], []
 
         class UnstableEnv(DemoSourceRobotEnv):
+            def evaluation_limits(self, task, robot, seed):
+                return 2, 5
+
             def num_envs_limit(self, task, robot):
                 return 2
 
@@ -491,7 +498,8 @@ class SandboxEvaluationTests(unittest.TestCase):
         rpc.capabilities.return_value = {"max_slots": 1}
         rpc.create_session.return_value = {"num_envs": 1, "task_specs": [{"env_cfg_type": "arx_x5"}]}
         rpc.reset.side_effect = [{"seeds": [i], "max_steps_per_env": [3]} for i in (100002, 100006)]
-        rpc.finish.return_value = {"dones": [True], "scores": [1.0], "step_counts": [2]}
+        rpc.finish.return_value = {"dones": [True], "goal_success": [True],
+                                   "scores": [1.0], "step_counts": [3]}
         grant = SessionAuth("unused", "unused", "grant", 9999999999)
         with patch("XPolicyLab.evaluation.examiner.connect_rpc", return_value=nullcontext(rpc)), \
              patch("XPolicyLab.evaluation.examiner.policy_worker", return_value=nullcontext(run)), \

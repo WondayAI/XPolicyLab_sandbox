@@ -44,6 +44,9 @@ options=(--mode "${EVAL_ENV_TYPE:-sim}" --benchmark "$2" --task "$3" --robot "$5
 if [[ -n "${NUM_ENVS:-}" ]]; then options+=(--num-envs "$NUM_ENVS"); fi
 if [[ -n "${EVAL_MAX_STEPS:-}" ]]; then options+=(--max-steps "$EVAL_MAX_STEPS"); fi
 if [[ -n "${EVAL_EPISODES:-}" ]]; then options+=(--episodes "$EVAL_EPISODES"); fi
+if [[ "${EVAL_ENV_TYPE:-sim}" == sim && "$2" == RoboDojo && "${EVAL_NUM:-native}" != native ]]; then
+    options+=(--eval-num "$EVAL_NUM")
+fi
 if [[ -n "${EVAL_TIMEOUT_S:-}" ]]; then options+=(--timeout-s "$EVAL_TIMEOUT_S"); fi
 candidate=(bash "$script_dir/run_eval.sh" --candidate "$9" "$7" --policy "$1")
 if [[ -n "$4" && "$4" != null ]]; then candidate+=(--checkpoint "$4"); fi

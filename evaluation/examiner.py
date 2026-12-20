@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import asdict
 import importlib
 import math
@@ -11,11 +12,14 @@ import os
 from pathlib import Path
 import secrets
 import sys
+import tempfile
 
 import robosandbox_api
 from robosandbox_api import ErrorCode, RpcEnvServer, SandboxError, ServerConfig, connect_rpc
 from robosandbox_api.access import issue_token, revoke_token
 
+from .recovery import RestartSimulator, launch_dojo
+from .trials import Trials, configure_dojo
 from .worker import evaluation_interrupts, policy_worker
 
 
@@ -79,12 +83,26 @@ def make_environment(args):
 
     if args.benchmark == "RoboDojo":
         RoboDojoEnv = _import_sdk_module("adapters.robodojo").RoboDojoEnv
-        return RoboDojoEnv(repo_root=benchmark_root(args.benchmark), device_id=0, headless=True)
+        return RoboDojoEnv(repo_root=benchmark_root(args.benchmark), device_id=0, headless=True,
+                           native_evaluation=True)
     if args.benchmark == "RoboTwin":
         RoboTwinEnv = _import_sdk_module("adapters.robotwin").RoboTwinEnv
+        stop = getattr(args, "check_stop", None)
+
+        def check_stop():
+            # End the outstanding RPC cleanly. The outer signal handler
+            # reports the original interrupt after the worker has exited.
+            try:
+                if stop is not None:
+                    stop()
+            except InterruptedError as exc:
+                raise SandboxError(ErrorCode.STALE_EPISODE, str(exc),
+                                   fault_owner="infra", retryable=False) from exc
+
         return RoboTwinEnv(repo_root=benchmark_root(args.benchmark),
                            task_config=os.getenv("ROBOTWIN_TASK_CONFIG", "demo_clean"),
-                           native_evaluation=True, native_num_episodes=args.episodes)
+                           native_evaluation=True, native_num_episodes=args.episodes,
+                           check_stop=check_stop)
     raise ValueError(f"No simulator provider registered for {args.benchmark!r}")
 
 
@@ -92,20 +110,24 @@ def _robot_key(name):
     return name.casefold().replace("-", "_")
 
 
-def _validated_scores(result, limits, *, dojo, scheduled):
+def _validated_scores(result, limits, *, dojo, ids):
     """Only a complete, finite result for every live trial may affect the mean."""
     count = len(limits)
-    for key in ("scores", "dones", "step_counts"):
+    padding = {i for i in range(count) if i >= len(ids) or ids[i] is None}
+    for key in ("scores", "goal_success", "dones", "step_counts"):
         if not isinstance(result.get(key), (list, tuple)) or len(result[key]) != count:
             raise RuntimeError(f"Invalid evaluation result: expected {count} entries in {key}")
     summary = result.get("summary", {})
+    if not isinstance(summary, dict):
+        raise RuntimeError("Invalid evaluation summary")
     invalid = summary.get("invalid_env_ids", [])
     if (
         not isinstance(invalid, list)
         or (invalid and not dojo)
         or any(type(i) is not int or not 0 <= i < count for i in invalid)
         or len(set(invalid)) != len(invalid)
-        or not set(range(scheduled, count)).issubset(invalid)
+        or not padding.issubset(invalid)
+        or type(summary.get("valid_count", count)) is not int
         or summary.get("valid_count", count - len(invalid)) != count - len(invalid)
     ):
         raise RuntimeError(f"Invalid evaluation exclusions: {invalid!r}")
@@ -113,9 +135,11 @@ def _validated_scores(result, limits, *, dojo, scheduled):
     scores = []
     for slot, limit in enumerate(limits):
         steps, score = result["step_counts"][slot], result["scores"][slot]
+        if type(result["goal_success"][slot]) is not bool:
+            raise RuntimeError(f"Invalid evaluation verdict for slot {slot}")
         if result["dones"][slot] is not True:
             raise RuntimeError(f"Invalid evaluation: unfinished slot {slot} after {steps} steps")
-        if type(steps) is not int or not 0 <= steps <= limit or (not steps and slot not in invalid):
+        if type(steps) is not int or not 0 <= steps <= limit or (steps != limit and slot not in invalid):
             raise RuntimeError(f"Invalid evaluation step count for slot {slot}: {steps} (limit {limit})")
         if type(score) not in (float, int) or not math.isfinite(score):
             raise RuntimeError(f"Invalid evaluation score for slot {slot}: {score!r}")
@@ -124,75 +148,140 @@ def _validated_scores(result, limits, *, dojo, scheduled):
     return scores
 
 
-def _evaluate_trials(env, args, count, stop):
+def _run_grant(env, reset, run, number, timeout):
+    auth = issue_token(env, ttl_s=timeout)
+    try:
+        payload = asdict(auth)
+        if reset["seeds"]:
+            payload["seeds"] = reset["seeds"]
+        return run(payload, number)
+    finally:
+        revoke_token(env, auth.grant_id)
+
+
+def _handle_physx(details, trials, layouts):
+    if details.get("physx_fatal"):
+        raise RestartSimulator("Fatal PhysX error")
+    if "physx_broken_envs" not in details:
+        raise RuntimeError("Missing provider confirmation for PhysX failure")
+    trials.broken(layouts, details["physx_broken_envs"], details.get("unstable_envs", ()))
+    print(f"[ENV] PhysX fault in slots {details['physx_broken_envs']}, replaying {trials.retry}", flush=True)
+
+
+def _evaluate_trials(env, args, session, stop, provider=None):
+    count = session["num_envs"]
     dojo = args.mode == "sim" and args.benchmark == "RoboDojo"
     twin = args.mode == "sim" and args.benchmark == "RoboTwin"
-    target = args.episodes * count
-    scores = []
-    rounds = 0
-    # Official RoboTwin evaluation starts in the selected seed block. The
-    # expert may reject multiple candidates before each accepted scene.
+    recovery = getattr(args, "recovery_dir", None) if dojo else None
+    target = getattr(args, "target", None) or args.episodes * count
+    trials = Trials.resume(target, getattr(args, "available", None), recovery)
+    if dojo or twin:
+        spec = session["task_specs"][0]
+        trials.metadata = {
+            "benchmark": args.benchmark, "task": args.task, "seed": args.seed,
+            "profile": args.robot, "env_cfg_type": spec["env_cfg_type"],
+        }
+        if twin:
+            settings = spec.get("extensions", {})
+            trials.metadata["task_config"] = settings.get("task_config")
+            trials.metadata["eval_instruction"] = settings.get("eval_instruction")
     next_seed = 100000 * (1 + args.seed) if twin else args.seed
-    next_layout = 0
-    # A dropped RoboDojo scene can require extra grants on the same model.
-    with policy_worker(args.command, None if dojo else args.episodes, args.timeout_s, stop=stop) as run:
-        while len(scores) < target:
+    options = {"stop": stop}
+    if recovery:
+        options["group_file"] = recovery / "policy.pid"
+    # A simulator fault can consume a grant without consuming an episode.
+    episodes = None if dojo or twin else args.episodes
+    with policy_worker(args.command, episodes, args.timeout_s, **options) as run:
+        while trials.remaining:
             if stop is not None:
                 stop()
-            scheduled = min(count, target - len(scores))
             if dojo:
-                layouts = list(range(next_layout, next_layout + scheduled)) + [None] * (count - scheduled)
-                next_layout += scheduled
+                ids = trials.layouts(count)
+                if not ids:
+                    print(f"[ENV] Layouts exhausted after {len(trials.details)}/{target} valid trials", flush=True)
+                    break
+                layouts = ids + [None] * (count - len(ids))
                 try:
                     reset = env.reset(seeds=[args.seed] * count, layout_ids=layouts)
                 except SandboxError as exc:
-                    # A wholly unstable batch cannot start an episode. The
-                    # native layout index is finite. Exhaustion or missing
-                    # assets must propagate instead of retrying indefinitely.
-                    if (
-                        exc.code != ErrorCode.RESET_FAILED
-                        or exc.details.get("unstable_envs") != list(range(count))
-                    ):
+                    if exc.code == ErrorCode.SIMULATOR_CRASHED:
+                        fault = provider.consume_physx_error() if provider is not None else None
+                        _handle_physx(fault or exc.details, trials, ids)
+                    elif (exc.code == ErrorCode.RESET_FAILED
+                          and exc.details.get("unstable_envs") == list(range(count))):
+                        trials.skipped.extend(i for i in ids if i is not None)
+                        print(f"[ENV] Skipped unstable layouts {ids}", flush=True)
+                    else:
                         raise
-                    print(f"[ENV] Skipped unstable layouts {layouts[:scheduled]}", flush=True)
+                    trials.save(recovery)
                     continue
             else:
                 reset = env.reset(seeds=list(range(next_seed, next_seed + count)))
+                ids = reset["seeds"]
                 if twin:
-                    if len(reset["seeds"]) != 1 or reset["seeds"][0] < next_seed:
+                    if len(ids) != 1 or type(ids[0]) is not int or ids[0] < next_seed:
                         raise RuntimeError("RoboTwin did not report a fresh accepted seed")
-                    next_seed = reset["seeds"][0] + 1
+                    next_seed = ids[0] + 1
                 else:
                     next_seed += count
 
             limits = reset["max_steps_per_env"]
             if len(limits) != count or any(type(limit) is not int or limit < 1 for limit in limits):
                 raise RuntimeError("Invalid evaluation limits for the reset batch")
-            rounds += 1
-            auth = issue_token(env, ttl_s=args.timeout_s)
-            try:
-                payload = asdict(auth)
-                if reset["seeds"]:
-                    payload["seeds"] = reset["seeds"]
-                run(payload, rounds)
-            finally:
-                revoke_token(env, auth.grant_id)
-            result = env.finish()
+            ack = _run_grant(env, reset, run, trials.rounds + 1, args.timeout_s)
             if stop is not None:
                 stop()
-            accepted = _validated_scores(result, limits, dojo=dojo, scheduled=scheduled)
+            if ack is False:
+                # Error details are intentionally hidden from restricted RPC
+                # clients. Only the simulator can authorize discarding a trial.
+                if twin and provider is not None and provider.consume_retry_seed() == ids[0]:
+                    env.abort(reason="RoboTwin failed before the first action")
+                    print(f"[ENV] Skipped RoboTwin seed {ids[0]} before first action", flush=True)
+                    continue
+                if dojo and provider is not None:
+                    _handle_physx(provider.consume_physx_error() or {}, trials, ids)
+                    env.abort(reason="PhysX failed during policy execution")
+                    trials.save(recovery)
+                    continue
+                raise RuntimeError("Unconfirmed simulator error from policy")
+            try:
+                result = env.finish()
+            except SandboxError as exc:
+                if not dojo or exc.code != ErrorCode.SIMULATOR_CRASHED:
+                    raise
+                _handle_physx(exc.details, trials, ids)
+                env.abort(reason="PhysX failed during final checks")
+                trials.save(recovery)
+                continue
+            accepted = _validated_scores(result, limits, dojo=dojo, ids=ids)
+            trials.record(result, ids, accepted, dojo=dojo)
+            trials.save(recovery)
             if dojo:
                 invalid = result.get("summary", {}).get("invalid_env_ids", [])
-                skipped = [layouts[i] for i in invalid if i < scheduled]
+                skipped = [ids[i] for i in invalid if i < len(ids) and ids[i] is not None]
                 if skipped:
                     print(f"[ENV] Skipped unstable layouts {skipped}", flush=True)
-            scores.extend(accepted)
             print(f"[ENV] Scores: {accepted}", flush=True)
-    if rounds > 1:
-        print(f"[ENV] {rounds} rounds, {len(scores)} trials, mean score={sum(scores)/len(scores):.6f}")
+    if not trials.details:
+        raise RuntimeError("No valid evaluation trials")
+    if stop is not None:
+        stop()
+    report = trials.report()
+    if trials.rounds > 1 or args.mode == "sim":
+        print(f"[ENV] {trials.rounds} rounds, {len(trials.details)} trials, "
+              f"mean score={report['mean_score']:.6f}, success rate={report['success_rate']:.2%}", flush=True)
+    output = getattr(args, "output", None)
+    if output:
+        trials.save(output, final=True)
+        if twin:
+            (output / "_result.txt").write_text(
+                f"Instruction Type: {report['eval_instruction']}\n\n{report['success_rate']}\n",
+                encoding="utf-8",
+            )
+    return report
 
 
-def examine(url, token, args, *, stop=None):
+def examine(url, token, args, *, stop=None, provider=None):
     with connect_rpc(url, auth_token=token) as env:
         if stop is not None:
             stop()
@@ -210,19 +299,30 @@ def examine(url, token, args, *, stop=None):
             auto_reset=False, terminate_on_success=False,
         )
         try:
-            # A provider may silently fall back to its default robot for an
-            # unknown config. Reject that run before reset or policy startup.
+            # RoboTwin's profile selects the action schema. The native task
+            # config selects the actual embodiment, which can have another name.
             for spec in session["task_specs"]:
                 robot = spec.get("env_cfg_type")
-                if not robot or _robot_key(robot) != _robot_key(args.robot):
+                profile = robot
+                if args.mode == "sim" and args.benchmark == "RoboTwin":
+                    profile = spec.get("metadata", {}).get("requested_profile", robot)
+                if not robot or not profile or _robot_key(profile) != _robot_key(args.robot):
                     raise ValueError(f"Requested robot {args.robot!r}, provider resolved {robot!r}")
+                if profile != robot:
+                    print(f"[ENV] RoboTwin profile={profile}, embodiment={robot}", flush=True)
             print(f'[ENV] {args.mode} num_envs={session["num_envs"]} image_encoding={encoding}', flush=True)
-            _evaluate_trials(env, args, session["num_envs"], stop)
-        finally:
-            env.close_session()
+            result = _evaluate_trials(env, args, session, stop, provider)
+        except BaseException:
+            # A dead GPU context can fail again while closing. Preserve the
+            # cause, especially the supervisor's restart notification.
+            with suppress(Exception):
+                env.close_session()
+            raise
+        env.close_session()
+        return result
 
 
-def main():
+def main(*, launch=False):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("debug", "sim"), required=True)
     parser.add_argument("--benchmark", required=True)
@@ -231,36 +331,62 @@ def main():
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--num-envs", type=int)
     parser.add_argument("--max-steps", type=int)
-    parser.add_argument("--episodes", type=int, default=1, help="Number of reset rounds per slot")
+    counts = parser.add_mutually_exclusive_group()
+    counts.add_argument("--episodes", type=int, help="Number of rounds per requested slot")
+    counts.add_argument("--eval-num", type=int, help="Total RoboDojo trials, capped by the native task limit")
+    parser.add_argument("--recovery-dir", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--output", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--timeout-s", type=float, default=3600, help="Policy timeout per round in seconds")
     parser.add_argument("--command", nargs=argparse.REMAINDER, required=True)
     args = parser.parse_args()
-    if not args.command or any(n is not None and n < 1 for n in (args.num_envs, args.max_steps, args.episodes)):
+    sizes = (args.num_envs, args.max_steps, args.episodes, args.eval_num)
+    if not args.command or any(n is not None and n < 1 for n in sizes):
         parser.error("Expected a policy command and positive slot, step and episode counts")
     if not math.isfinite(args.timeout_s) or args.timeout_s <= 0:
         parser.error("--timeout-s must be finite and positive")
+    dojo = args.mode == "sim" and args.benchmark == "RoboDojo"
+    if args.eval_num and not dojo:
+        parser.error("--eval-num applies only to RoboDojo simulation")
+    if args.episodes is None and not dojo:
+        args.episodes = 100 if args.mode == "sim" and args.benchmark == "RoboTwin" else 1
+    if launch and args.mode == "sim" and not args.recovery_dir:
+        root = Path(os.environ.get("EVAL_RESULT_DIR", "eval_result")).expanduser().resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        args.output = Path(tempfile.mkdtemp(prefix=f"{Path(args.benchmark).name}-{Path(args.task).name}-", dir=root))
+        print(f"[ENV] Results: {args.output}", flush=True)
+        if dojo:
+            return launch_dojo(sys.argv[1:], args.output)
     # Simulator libraries may inspect argv themselves.
     sys.argv = sys.argv[:1]
     token = secrets.token_urlsafe(32)
-    provider = make_environment(args)
-    if args.mode == "sim" and args.benchmark == "RoboDojo" and args.num_envs and args.task.endswith("_random"):
-        limit = provider.num_envs_limit(args.task, args.robot)
-        if args.num_envs > limit:
-            print(f"[ENV] {args.task} num_envs capped {args.num_envs} -> {limit}", flush=True)
-            args.num_envs = limit
-    server = RpcEnvServer(provider, ServerConfig(host="127.0.0.1", port=0, auth_token=token))
+    server = None
 
-    # SDK dispatches simulator calls on the main thread. The controller is the
-    # only client with full access and forwards one short-lived grant per reset.
-    with evaluation_interrupts(server.request_stop) as stop, ThreadPoolExecutor(max_workers=1) as pool:
+    def request_stop():
+        if server is not None:
+            server.request_stop()
+
+    with evaluation_interrupts(request_stop) as stop, ThreadPoolExecutor(max_workers=1) as pool:
+        args.check_stop = stop
+        provider = make_environment(args)
+        if dojo:
+            configure_dojo(provider, args)
+        stop()
+        server = RpcEnvServer(provider, ServerConfig(host="127.0.0.1", port=0, auth_token=token))
         job = None
 
         def ready(url):
             nonlocal job
-            job = pool.submit(examine, url, token, args, stop=stop)
+            job = pool.submit(examine, url, token, args, stop=stop, provider=provider)
             job.add_done_callback(lambda _: server.request_stop())
 
-        server.serve_forever_main_thread(on_ready=ready, install_signal_handlers=False)
+        try:
+            server.serve_forever_main_thread(on_ready=ready, install_signal_handlers=False)
+        except Exception:
+            # Handler shutdown can fail after the examiner has already asked
+            # for a fresh simulator. Propagate that decision through cleanup.
+            if job is not None and job.done() and isinstance(job.exception(), RestartSimulator):
+                job.result()
+            raise
         if job is None:
             raise RuntimeError("Environment server failed to start")
         job.result()
@@ -269,6 +395,11 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        main(launch=True)
+    except RestartSimulator as exc:
+        print(f"[ENV] {exc}", file=sys.stderr, flush=True)
+        # The supervisor starts a clean process. Kit's atexit handlers may
+        # hang if they try to release resources from a dead CUDA context.
+        os._exit(99)
     except InterruptedError as exc:
         raise SystemExit(str(exc)) from None

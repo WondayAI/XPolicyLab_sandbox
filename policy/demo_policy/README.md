@@ -42,6 +42,17 @@ bash train.sh RoboDojo cotrain arx_x5 0 0
 
 ## Evaluation
 
+```bash
+cd XPolicyLab/policy/demo_policy
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
+  <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
+
+# Example
+EVAL_ENV_TYPE=debug bash eval.sh RoboDojo stack_bowls demo arx_x5 0 0 0 current current
+```
+
+Use `current` for the active interpreter or pass the two Conda environment names. An empty checkpoint string or `null` preserves the deployment default.
+
 ### 1. Check the SDK on a CPU
 
 To test the SDK in one process, run its [standalone demo](../../third_party/robosandbox_api/demos/consumer/evaluation/demo_policy.py) from this directory after installation.
@@ -75,7 +86,7 @@ The synthetic robot has two six-joint arms and one gripper control each. Debug a
 
 ### 3. Reuse one model across rounds
 
-Set `EVAL_EPISODES` to the target number of trials per effective slot. The default is one. This example evaluates six trials in one policy process.
+Debug defaults to one round. Set `EVAL_EPISODES` to the number of rounds per requested slot. This example evaluates six trials in one policy process.
 
 ```bash
 EVAL_ENV_TYPE=debug EVAL_EPISODES=3 NUM_ENVS=2 EVAL_TIMEOUT_S=60 \
@@ -102,15 +113,10 @@ Check that the tests run. Discovery reports a skip when the SDK checkout is abse
 
 `eval.sh` takes nine arguments. The fifth is the seed. Each predicted action specifies its own arm targets.
 
-```bash
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
-  <policy_gpu_id> <env_gpu_id> <policy_env> <eval_env>
-```
-
 | Source | Settings |
 | --- | --- |
 | [`deploy.yml`](deploy.yml) | Only `policy_name`, `ckpt_name` and `action_horizon` are accepted by the demo. A checkpoint passed via `eval.sh` overrides `ckpt_name`. An empty string or `null` preserves the YAML default. |
-| [Examiner](../../evaluation/examiner.py) | Requests the benchmark, task and robot. Optional `NUM_ENVS` and `EVAL_MAX_STEPS` override provider defaults. The examiner checks the advertised slot limit and verifies the resolved robot before reset. RoboTwin accepts equivalent names such as `ARX-X5` and `arx_x5`. |
+| [Examiner](../../evaluation/examiner.py) | Requests the benchmark, task and robot. Optional `NUM_ENVS` and `EVAL_MAX_STEPS` override provider defaults. The examiner checks the advertised slot limit and validates the requested configuration. For RoboTwin the task YAML selects the physical robot. |
 | [`EnvManager`](../../evaluation/managers.py) | Reads the effective `num_envs`, `bench_name`, `task_name`, `env_cfg_type` and specs from the session. `get_robot_description()` supplies arm joint counts and gripper control widths for `get_robot_action_dim_info`. |
 | Trusted local launch | The examiner shares the reported seeds separately. `model_cfg["seeds"]` contains the list and `model_cfg["seed"]` its first value. A restricted SDK credential alone supplies neither key. |
 
@@ -131,10 +137,12 @@ Each arm supplies exactly one of `joint_state` and `ee_pose` when both are suppo
 
 ### Simulator behavior
 
-Debug uses consecutive seeds. The simulator providers use the conventions below. The examiner accepts a score only after all slots report completion. It checks the step counts and requires a finite score per slot. The restricted SDK session keeps success private and runs valid trials to the step limit, recording success internally.
+Debug uses consecutive seeds. Restricted sessions run valid slots to the full control limit. The adapters keep each native verdict once reached. The examiner rejects incomplete trials and non-finite scores.
 
-- **RoboDojo** uses `Assets/Eval_Layout/RoboDojo/<env_cfg_type>/<seed>/`. Make the assets available at `<RoboDojo>/Assets`. The seed selects the directory for all rounds. Layout indices start at zero. With two slots, a first batch of `[0, 1]` that loses one slot to instability needs a second batch of `[2, None]` to obtain two valid scores. Unstable layouts and padding are excluded. Exhausting layouts before the target is reached fails the run. For tasks ending in `_random`, the simulator's `clutter_env_limit` caps parallelism (default 5). The target is the effective slot count times `EVAL_EPISODES`.
-- **RoboTwin** uses one slot and starts at `100000 * (1 + seed)`. The native expert filters out unsolvable scenes. The policy receives the selected scene's instruction and the accepted seed. Each subsequent search starts after the accepted seed. `ROBOTWIN_TASK_CONFIG` defaults to `demo_clean`. Set it to `demo_randomized` to evaluate on randomized scenes with unseen backgrounds when background randomization is active.
+- **RoboDojo** reads layouts from `<RoboDojo>/Assets/Eval_Layout/RoboDojo/<env_cfg_type>/<seed>/`. The task specifies the default total (usually 25 or 50). Use `EVAL_NUM` for a smaller total, or `EVAL_EPISODES` for rounds multiplied by requested `NUM_ENVS`. Both respect the native task limit. The simulator's clutter limit can reduce concurrency without reducing the target. Padding and unstable layouts are excluded. With three remaining layouts and two slots the batches are `[0, 1]` and `[2, None]`. If layouts run out, the report contains the actual count. Zero valid trials fail the run.
+- **RoboTwin** uses one slot, defaults to 100 trials and starts at `100000 * (1 + seed)`. The expert filters scenes, then the policy receives the accepted seed and generated instruction. Keep `EVAL_EPISODES` the same for paired runs because it also determines the instruction candidate count. `ROBOTWIN_TASK_CONFIG` selects the task YAML, defaulting to `demo_clean`. Both `demo_clean` and `demo_randomized` use `aloha-agilex`. Passing `arx_x5` selects a compatible action profile. A simulator fault before the first completed action consumes a seed. Five consecutive such faults abort the task.
+
+Simulation writes `_result.json` to a fresh subdirectory of `EVAL_RESULT_DIR` (default `./eval_result`). It includes the target, valid trial count, per-layout or per-seed results, success rate, normalized mean and percentage score. RoboTwin also writes its success rate to `_result.txt`. For RoboDojo, PhysX faults discard the affected layouts and replay the other live slots. A fatal simulator exit restarts the process from the last completed batch during the same invocation. `ROBODOJO_MAX_BASH_RETRIES` limits attempts (default 10).
 
 ### Join an existing episode
 

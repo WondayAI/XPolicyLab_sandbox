@@ -69,6 +69,7 @@ def run_episode(link, policy_name, *, ckpt_name=None, seeds=None):
 
 
 def main():
+    from robosandbox_api import ErrorCode, SandboxError
     from robosandbox_api.access import SessionAuth, link_session
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -93,8 +94,16 @@ def main():
         stack.callback(runner.close)
         for data in requests:
             seeds = data.pop("seeds", None)
-            with link_session(auth=SessionAuth(**data)) as link:
-                counts = runner.run(link, seeds=seeds)
+            try:
+                with link_session(auth=SessionAuth(**data)) as link:
+                    counts = runner.run(link, seeds=seeds)
+            except SandboxError as exc:
+                if channel is None or exc.code != ErrorCode.SIMULATOR_CRASHED:
+                    raise
+                # The examiner verifies the provider's private failure record.
+                # A policy message alone can never discard a trial.
+                channel.sendall(b"R")
+                continue
             print(f"[POLICY] Control steps by slot: {counts}", flush=True)
             if channel is not None:
                 channel.sendall(b"1")

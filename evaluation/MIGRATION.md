@@ -30,7 +30,7 @@ For each arm, supply exactly one supported target field. A joint target goes in 
 
 1. 参考 policy/demo_policy、evaluation/ 和 third_party/robosandbox_api/docs/consumer-guide.md。
 2. eval.sh 复用 scripts/run_eval.sh，依次接收 bench_name、task_name、ckpt_name、env_cfg_type、
-   seed、policy_gpu_id、env_gpu_id、policy_env、eval_env。deploy.yml 只保留 policy_name 和模型参数。
+   seed、policy_gpu_id、env_gpu_id、policy_conda_env、eval_env_conda_env。deploy.yml 只保留 policy_name 和模型参数。
    任务、机器人、并行数和规格由会话提供。按需在策略内部解析历史 checkpoint 名称。
 3. deploy.py 只保留唯一入口 eval_one_episode(env_manager, policy_manager)，开头调用
    policy_manager.reset()。预测后先校验完整动作序列，再按原始槽位 ID 逐步执行并检查 executed。

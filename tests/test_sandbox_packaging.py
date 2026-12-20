@@ -62,7 +62,8 @@ class SandboxPackagingTests(unittest.TestCase):
         wheel, = self.work.glob("*.whl")
         with zipfile.ZipFile(wheel) as archive:
             files = set(archive.namelist())
-            for name in ("evaluation/examiner.py", "evaluation/runner.py", "policy/demo_policy/model.py",
+            for name in ("evaluation/examiner.py", "evaluation/runner.py", "evaluation/trials.py",
+                         "evaluation/recovery.py", "policy/demo_policy/model.py",
                          "policy/demo_policy/deploy.py",
                          "policy/demo_policy/deploy.yml", "utils/process_data.py", "model_template.py"):
                 self.assertIn("XPolicyLab/" + name, files)
@@ -118,12 +119,32 @@ class SandboxPackagingTests(unittest.TestCase):
             shutil.copy2(ROOT / "policy/demo_policy" / script, self.work)
         args = ["RoboDojo", "run", "arx_x5"]
         self.assertIn("/data/RoboDojo-run-arx_x5\n", self.command("bash", "process_data.sh", *args, "10"))
+        for index in range(3):
+            empty = args.copy()
+            empty[index] = ""
+            result = subprocess.run(["bash", "process_data.sh", *empty], cwd=self.work,
+                                    env=self.env, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 2)
         self.command("bash", "train.sh", *args, "7", "0")
         self.assertTrue((self.work / "checkpoints/RoboDojo-run-arx_x5-7").is_dir())
         for script, extra in (("process_data.sh", ["joint"]), ("train.sh", ["ee", "7", "0"])):
             result = subprocess.run(["bash", script, *args, *extra], cwd=self.work, env=self.env,
                                     text=True, capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 2)
+
+    def test_exact_dojo_count_forwarded_only_for_native_dojo(self):
+        python = self.work / "python"
+        python.write_text('#!/bin/bash\nprintf "%s\\n" "$@"\n')
+        python.chmod(0o755)
+        self.env.update(PATH=str(self.work) + os.pathsep + self.env["PATH"], EVAL_NUM="25")
+        for mode, bench in (("sim", "RoboDojo"), ("sim", "RoboTwin"), ("debug", "RoboDojo")):
+            self.env["EVAL_ENV_TYPE"] = mode
+            args = self.command("bash", ROOT / "policy/demo_policy/eval.sh", bench, "stack_bowls",
+                                "null", "arx_x5", "7", "2", "4", "current", "current").splitlines()
+            if (mode, bench) == ("sim", "RoboDojo"):
+                self.assertEqual(args[args.index("--eval-num") + 1], "25")
+            else:
+                self.assertNotIn("--eval-num", args)
 
     def test_removed_argument_is_rejected_before_launch(self):
         result = subprocess.run(

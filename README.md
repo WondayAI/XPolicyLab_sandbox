@@ -223,7 +223,7 @@ git submodule update --init third_party/robosandbox_api
 )
 ```
 
-Look for three slot counts and `[MAIN] eval finished`. The mock score measures steps completed. To [reuse one model across rounds](policy/demo_policy/README.md#3-reuse-one-model-across-rounds), set `EVAL_EPISODES` to the number of rounds per slot. `EVAL_TIMEOUT_S` limits policy time per round and defaults to 3600 seconds. The following data download is optional.
+Look for three slot counts and `[MAIN] eval finished`. The mock score measures steps completed. To [reuse one model across rounds](policy/demo_policy/README.md#3-reuse-one-model-across-rounds), set `EVAL_EPISODES` to the number of rounds per requested slot. Simulation defaults to the native RoboDojo task budget or 100 RoboTwin trials. Use `EVAL_NUM` for an exact smaller RoboDojo total. `EVAL_TIMEOUT_S` limits policy time per round and defaults to 3600 seconds. The following data download is optional.
 
 The bundled downloader fetches prepared RoboDojo data for training and offline debugging. If you use `XPolicyLab/` as a subpackage inside the RoboDojo repository, follow RoboDojo's own data download scripts instead.
 

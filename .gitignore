@@ -12,6 +12,7 @@ checkpoints/
 runs/
 Log/
 logs/
+eval_result/
 
 # H_RDT local artifacts and large model assets
 policy/H_RDT/.cache/

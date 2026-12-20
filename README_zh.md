@@ -224,7 +224,7 @@ git submodule update --init third_party/robosandbox_api
 )
 ```
 
-检查输出中是否有三个环境各自的步数和 `[MAIN] eval finished`。模拟机器人的分数衡量已完成的步数。若要[跨轮复用同一个模型](policy/demo_policy/README.md#3-reuse-one-model-across-rounds)，可用 `EVAL_EPISODES` 指定每个环境的评测轮数。`EVAL_TIMEOUT_S` 限制每轮策略执行时间，默认 3600 秒。下面的数据下载步骤可选。
+检查输出中是否有三个环境各自的步数和 `[MAIN] eval finished`。模拟机器人的分数衡量已完成的步数。若要[跨轮复用同一个模型](policy/demo_policy/README.md#3-reuse-one-model-across-rounds)，可用 `EVAL_EPISODES` 指定每个请求环境的评测轮数。仿真评测默认采用 RoboDojo 原生任务规定的总局数或 RoboTwin 的 100 局。可用 `EVAL_NUM` 指定较小的 RoboDojo 总局数。`EVAL_TIMEOUT_S` 限制每轮策略执行时间，默认 3600 秒。下面的数据下载步骤可选。
 
 自带下载脚本可拉取已准备好的 RoboDojo 数据，用于训练与离线调试。若把 `XPolicyLab/` 作为 RoboDojo 仓库内的子包使用，请改用 RoboDojo 自己的数据下载脚本。
 

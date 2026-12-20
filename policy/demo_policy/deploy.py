@@ -21,29 +21,35 @@ def _validate_chunks(chunks, env_ids, env_manager):
     return horizon
 
 
+def _update_obs(env_manager, policy_manager):
+    env_ids = env_manager.active_env_ids
+    if not env_ids:
+        raise RuntimeError("Unfinished episode has no active slots")
+    obs_list = env_manager.get_obs(env_ids=env_ids)["observations"]
+    policy_manager.update_obs(obs_list, env_ids=env_ids)
+    return env_ids
+
+
 def eval_one_episode(env_manager: EnvManager, policy_manager: PolicyManager):
     policy_manager.reset()
 
-    by_id = {}
-    step = horizon = 0
     while not env_manager.is_done:
-        env_ids = env_manager.active_env_ids
-        if not env_ids:
-            raise RuntimeError("Unfinished episode has no active slots")
-        obs_list = env_manager.get_obs(env_ids=env_ids)["observations"]
-        policy_manager.update_obs(obs_list, env_ids=env_ids)
-        if step == horizon:
-            chunks = policy_manager.get_action(env_ids=env_ids)
-            horizon = _validate_chunks(chunks, env_ids, env_manager)
-            by_id = dict(zip(env_ids, chunks, strict=True))
-            step = 0
-        elif any(idx not in by_id for idx in env_ids):
-            raise RuntimeError("A new slot joined during an action chunk")
+        env_ids = _update_obs(env_manager, policy_manager)
+        chunks = policy_manager.get_action(env_ids=env_ids)
+        chunk_size = _validate_chunks(chunks, env_ids, env_manager)
+        by_id = dict(zip(env_ids, chunks, strict=True))
 
-        # Slots can finish between predictions. Keep each sequence tied to its original ID.
-        actions = [by_id[idx][step] for idx in env_ids]
-        result = env_manager.take_action(actions, env_ids=env_ids)
-        skipped = [idx for idx in env_ids if not result["executed"][idx]]
-        if skipped:
-            raise RuntimeError(f"Environment skipped actions for active slots {skipped}")
-        step += 1
+        for action_idx in range(chunk_size):
+            # Keep predictions tied to their original slots as other slots finish.
+            actions = [by_id[idx][action_idx] for idx in env_ids]
+            result = env_manager.take_action(actions, env_ids=env_ids)
+            skipped = [idx for idx in env_ids if not result["executed"][idx]]
+            if skipped:
+                raise RuntimeError(f"Environment skipped actions for active slots {skipped}")
+
+            if env_manager.is_done or action_idx + 1 == chunk_size:
+                break
+
+            env_ids = _update_obs(env_manager, policy_manager)
+            if any(idx not in by_id for idx in env_ids):
+                raise RuntimeError("A new slot joined during an action chunk")

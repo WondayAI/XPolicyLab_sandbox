@@ -14,6 +14,8 @@ class Model(ModelTemplate):
         from robosandbox_api import action_dim
 
         self.model_cfg = model_cfg
+        self.env_cfg_type = model_cfg["env_cfg_type"]
+        self.batch_size = model_cfg["num_envs"]
         self.action_spec = model_cfg["action_spec"]
         self.action_horizon = model_cfg.get("action_horizon", 2)
         if type(self.action_horizon) is not int or self.action_horizon < 1:
