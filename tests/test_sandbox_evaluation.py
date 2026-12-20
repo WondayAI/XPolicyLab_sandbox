@@ -183,10 +183,10 @@ class SandboxEvaluationTests(unittest.TestCase):
                     num_envs=1, max_steps=3, mode="sim", seed=0)
         with DemoSourceRobotEnv() as env, patch("XPolicyLab.evaluation.examiner.connect_rpc") as rpc:
             rpc.return_value.__enter__.return_value = env
-            with patch.object(env, "describe_task", wraps=env.describe_task) as describe:
-                spec = env.describe_task("align_blocks", "aloha_agilex")
+            with patch.object(env, "_build_task_spec", wraps=env._build_task_spec) as build_spec:
+                spec = env._build_task_spec("align_blocks", "aloha_agilex")
                 spec["bench_name"] = args.benchmark
-                describe.return_value = spec
+                build_spec.return_value = spec
                 with patch.object(env, "reset", wraps=env.reset) as reset:
                     with self.assertRaisesRegex(ValueError, "typo.*aloha_agilex"):
                         examine("unused", "unused", args)

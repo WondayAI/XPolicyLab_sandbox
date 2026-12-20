@@ -66,10 +66,10 @@ def make_environment(args):
         class DebugEnv(DemoSourceRobotEnv):
             """Label the SDK's synthetic two-arm fixture with the requested test case."""
 
-            def describe_task(self, task_name, env_cfg_type=None):
+            def _build_task_spec(self, task_name, env_cfg_type=None):
                 if env_cfg_type not in ("arx_x5", "aloha_agilex"):
                     raise ValueError("Debug uses two 6-DOF arms (arx_x5 or aloha_agilex)")
-                spec = super().describe_task("align_blocks", env_cfg_type)
+                spec = super()._build_task_spec("align_blocks", env_cfg_type)
                 spec.update(bench_name=args.benchmark, task_name=task_name,
                             env_cfg_type=env_cfg_type, instruction=f"Execute {task_name}")
                 return spec
