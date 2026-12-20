@@ -109,7 +109,7 @@ alone, and works in a standalone checkout that has no outer `env_cfg/` tree.
 `policy_name` must equal the directory name. Set it after copying an adapter.
 
 - **RoboSandbox** keeps only policy settings in [deploy.yml](policy/demo_policy/deploy.yml).
-  The session supplies benchmark, task, robot, action mode, slot count and specs. The examiner
+  The session supplies benchmark, task, robot, slot count and specs. The examiner
   can separately share reset seeds. Omit environment and WebSocket keys, including null placeholders.
 - **WebSocket** adapters keep the [existing key set](CONTRIBUTING.md#deployyml), including
   `protocol: ws`, `host` and `port`. Setup scripts override per-run fields at launch.

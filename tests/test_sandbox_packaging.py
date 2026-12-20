@@ -103,9 +103,11 @@ class SandboxPackagingTests(unittest.TestCase):
                                     checkpoint, "arx_x5", "joint", "7", "0", "0", "current", "current").splitlines()
                 self.assertEqual(args[args.index("--episodes") + 1], "3")
                 self.assertEqual(args[args.index("--timeout-s") + 1], "12.5")
+                self.assertNotIn("--action-type", args[:args.index("--command")])
                 command = args[args.index("--command") + 1:]
                 self.env["XPL_CALLER_PYTHON"] = str(python)
                 expected = ["-m", "XPolicyLab.evaluation.runner", "--policy", "demo_policy"]
                 if checkpoint not in ("", "null"):
                     expected += ["--checkpoint", checkpoint]
+                expected += ["--action-type", "joint"]
                 self.assertEqual(self.command(*command).splitlines(), expected)

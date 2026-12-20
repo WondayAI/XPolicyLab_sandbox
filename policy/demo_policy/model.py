@@ -4,6 +4,25 @@ from XPolicyLab.model_template import ModelTemplate
 from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
 
+def _select_action_spec(action_spec, action_type):
+    if action_type is None:
+        return action_spec
+    from robosandbox_api import part_kind
+
+    arm_field = {"joint": "joint_state", "ee": "ee_pose"}.get(action_type)
+    if arm_field is None:
+        raise ValueError(f"Unsupported action_type: {action_type!r}")
+    selected = {}
+    for part, fields in action_spec.items():
+        if part_kind(part) == "arm":
+            if arm_field not in fields:
+                raise ValueError(f"Action spec for {part!r} does not support {arm_field!r}")
+            selected[part] = {arm_field: fields[arm_field]}
+        else:
+            selected[part] = fields
+    return selected
+
+
 class Model(ModelTemplate):
     # Use 1 for a policy that only supports a single environment.
     max_num_envs = None
@@ -13,14 +32,14 @@ class Model(ModelTemplate):
         from robosandbox_api import action_dim
 
         self.model_cfg = model_cfg
-        self.action_type = model_cfg["action_type"]
-        self.action_spec = model_cfg["action_spec"]
+        self.action_type = model_cfg.get("action_type")
+        self.action_spec = _select_action_spec(model_cfg["action_spec"], self.action_type)
         self.action_horizon = model_cfg.get("action_horizon", 2)
         if type(self.action_horizon) is not int or self.action_horizon < 1:
             raise ValueError("action_horizon must be a positive integer")
 
         self.robot_action_dim_info = get_robot_action_dim_info(
-            model_cfg["robot_description"], action_spec=self.action_spec,
+            model_cfg["robot_description"], action_spec=model_cfg["action_spec"],
             state_spec=model_cfg.get("state_spec"),
         )
         self.action_dim = action_dim(self.action_spec)

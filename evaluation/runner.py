@@ -16,23 +16,27 @@ import yaml
 from .managers import EnvManager, PolicyManager
 
 
-def load_config(path, policy_name, checkpoint=None):
+def load_config(path, policy_name, checkpoint=None, action_type=None):
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(config, dict) or config.get("policy_name") != policy_name:
         raise ValueError("policy_name must match its directory")
     if checkpoint is not None and checkpoint.strip().lower() not in ("", "null"):
         config["ckpt_name"] = checkpoint
+    if action_type is not None and action_type.strip().lower() not in ("", "null"):
+        config["action_type"] = action_type
     return config
 
 
 class PolicyRunner:
     """One loaded policy, with a fresh environment link and reset for each trial."""
 
-    def __init__(self, policy_name, ckpt_name=None):
+    def __init__(self, policy_name, ckpt_name=None, action_type=None):
         package = f"XPolicyLab.policy.{policy_name}"
         deploy = import_module(f"{package}.deploy")
         self.evaluate = deploy.eval_one_episode
-        self.config = load_config(Path(deploy.__file__).with_name("deploy.yml"), policy_name, ckpt_name)
+        self.config = load_config(
+            Path(deploy.__file__).with_name("deploy.yml"), policy_name, ckpt_name, action_type
+        )
         self.model_class = import_module(f"{package}.model").Model
         self.policy = None
 
@@ -57,9 +61,9 @@ class PolicyRunner:
             self.policy = None
 
 
-def run_episode(link, policy_name, *, ckpt_name=None, seeds=None):
+def run_episode(link, policy_name, *, ckpt_name=None, action_type=None, seeds=None):
     """One-shot entry point for callers that already have a session link."""
-    runner = PolicyRunner(policy_name, ckpt_name)
+    runner = PolicyRunner(policy_name, ckpt_name, action_type)
     try:
         return runner.run(link, seeds=seeds)
     finally:
@@ -72,6 +76,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--policy", required=True)
     parser.add_argument("--checkpoint")
+    parser.add_argument("--action-type")
     args = parser.parse_args()
     with ExitStack() as stack:
         # External examiners can still supply one SessionAuth JSON object on
@@ -87,7 +92,7 @@ def main():
             stream = stack.enter_context(channel.makefile("r", encoding="utf-8"))
             requests = map(json.loads, stream)
 
-        runner = PolicyRunner(args.policy, args.checkpoint)
+        runner = PolicyRunner(args.policy, args.checkpoint, args.action_type)
         stack.callback(runner.close)
         for data in requests:
             seeds = data.pop("seeds", None)

@@ -107,9 +107,9 @@ bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <
 
 | Source | Settings |
 | --- | --- |
-| [`deploy.yml`](deploy.yml) | `policy_name`, `ckpt_name` and `action_horizon`. Pass a checkpoint to override the default. An empty argument (`""`) or `null` preserves it. |
-| [Examiner](../../evaluation/examiner.py) | Requests the benchmark, task, robot and control mode. Optional `NUM_ENVS` and `EVAL_MAX_STEPS` override provider defaults. The examiner checks the advertised slot limit and verifies the resolved robot before reset. It treats hyphens and underscores as equivalent in robot names. |
-| [`EnvManager`](../../evaluation/managers.py) | Reads the effective `num_envs`, `bench_name`, `task_name`, `env_cfg_type`, `action_type` and specs from the session. `get_robot_description()` supplies arm joint counts and gripper control widths for `get_robot_action_dim_info`. |
+| [`deploy.yml`](deploy.yml) | `policy_name`, `ckpt_name` and `action_horizon`. Pass a checkpoint or `action_type` via `eval.sh` to override policy defaults (checkpoint resolution / output space); empty (`""`) or `null` preserves them. |
+| [Examiner](../../evaluation/examiner.py) | Requests the benchmark, task and robot. Optional `NUM_ENVS` and `EVAL_MAX_STEPS` override provider defaults. The examiner checks the advertised slot limit and verifies the resolved robot before reset. It treats hyphens and underscores as equivalent in robot names. |
+| [`EnvManager`](../../evaluation/managers.py) | Reads the effective `num_envs`, `bench_name`, `task_name`, `env_cfg_type` and specs from the session. `get_robot_description()` supplies arm joint counts and gripper control widths for `get_robot_action_dim_info`. |
 | Trusted local launch | The examiner requests consecutive seeds starting at the supplied seed and passes the actual reset seeds separately. `model_cfg["seeds"]` contains the list and `model_cfg["seed"]` its first value. A restricted SDK credential alone supplies neither key. |
 
 ### Implement a policy

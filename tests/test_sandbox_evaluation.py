@@ -22,7 +22,7 @@ if str(SDK) not in sys.path:
 from XPolicyLab.evaluation import EnvManager, PolicyManager
 from demos.consumer.evaluation.demo_policy import DemoPolicy, eval_episode as sdk_eval_episode
 from demos.provider.mock_robot import DemoSourceRobotEnv
-from robosandbox_api import SandboxError, hold_action
+from robosandbox_api import ErrorCode, SandboxError, hold_action
 from robosandbox_api.access import SessionAuth, link_session
 from XPolicyLab.evaluation.examiner import benchmark_root, examine
 from XPolicyLab.evaluation.runner import PolicyRunner, load_config, run_episode
@@ -94,9 +94,9 @@ class SandboxEvaluationTests(unittest.TestCase):
                         self.assertEqual(benchmark_root(name), root / "custom")
 
     def test_sdk_and_xpolicylab_drive_the_same_episode(self):
-        def record(use_sdk, n, mode):
+        def record(use_sdk, n):
             with DemoSourceRobotEnv() as provider:
-                provider.create_session(tasks="align_blocks", num_envs=n, action_type=mode, max_steps=4)
+                provider.create_session(tasks="align_blocks", num_envs=n, max_steps=4)
                 provider.reset(seeds=list(range(n)))
                 if n == 3:
                     # Slot 1 finishes halfway through the second prediction.
@@ -116,12 +116,49 @@ class SandboxEvaluationTests(unittest.TestCase):
                 return reads, moves, provider.finish()["scores"]
 
         for n in (1, 3):
-            for mode in ("joint", "ee"):
-                with self.subTest(num_envs=n, action_type=mode):
-                    actual = record(False, n, mode)
-                    np.testing.assert_equal(actual, record(True, n, mode))
-                    self.assertEqual(actual[0][-1], [0] if n == 1 else [0, 2])
-                    self.assertEqual(actual[2], [1.0] * n)
+            with self.subTest(num_envs=n):
+                actual = record(False, n)
+                np.testing.assert_equal(actual, record(True, n))
+                self.assertEqual(actual[0][-1], [0] if n == 1 else [0, 2])
+                self.assertEqual(actual[2], [1.0] * n)
+
+    def test_same_session_accepts_joint_and_ee_and_rejects_conflict(self):
+        with DemoSourceRobotEnv() as provider:
+            provider.create_session(tasks="align_blocks", num_envs=1, max_steps=4)
+            provider.reset(seeds=[0])
+            with link_session(env=provider) as link:
+                env = EnvManager(link)
+                obs = env.get_obs()["observations"][0]
+                joint_act = hold_action(obs, env.action_spec)
+                self.assertEqual(list(joint_act["left_arm"]), ["joint_state"])
+                ee_act = {
+                    "left_arm": {"ee_pose": obs["state"]["left_arm"]["ee_pose"]},
+                    "left_ee": {"joint_state": obs["state"]["left_ee"]["joint_state"]},
+                    "right_arm": {"ee_pose": obs["state"]["right_arm"]["ee_pose"]},
+                    "right_ee": {"joint_state": obs["state"]["right_ee"]["joint_state"]},
+                }
+                conflict_act = {
+                    **joint_act,
+                    "left_arm": {
+                        "joint_state": obs["state"]["left_arm"]["joint_state"],
+                        "ee_pose": obs["state"]["left_arm"]["ee_pose"],
+                    },
+                }
+                self.assertEqual(env.take_action([joint_act])["step_counts"], [1])
+                self.assertEqual(env.take_action([ee_act])["step_counts"], [2])
+                with self.assertRaises(SandboxError) as err:
+                    env.take_action([conflict_act])
+                self.assertIs(err.exception.code, ErrorCode.INVALID_ACTION)
+                self.assertEqual(env.step_counts, [2])
+            provider.finish()
+            provider.reset(seeds=[1])
+            with link_session(env=provider) as link, \
+                 patch.object(link, "take_action", wraps=link.take_action) as step:
+                self.assertEqual(run_episode(link, "demo_policy", action_type="ee"), [4])
+                for call in step.call_args_list:
+                    sent = call.args[0][0]
+                    self.assertEqual(list(sent["left_arm"]), ["ee_pose"])
+                    self.assertEqual(list(sent["right_arm"]), ["ee_pose"])
 
     def test_local_jpeg_frames_reach_model_in_rgb_with_current_ids(self):
         with DemoSourceRobotEnv() as provider:
@@ -142,7 +179,7 @@ class SandboxEvaluationTests(unittest.TestCase):
                 self.assertEqual(len(policy.model.get_action([2, 0])), 2)
 
     def test_examiner_rejects_wrong_robot_before_reset_and_releases_session(self):
-        args = Mock(benchmark="RoboTwin", task="align_blocks", robot="typo", action_type="joint",
+        args = Mock(benchmark="RoboTwin", task="align_blocks", robot="typo",
                     num_envs=1, max_steps=3, mode="sim", seed=0)
         with DemoSourceRobotEnv() as env, patch("XPolicyLab.evaluation.examiner.connect_rpc") as rpc:
             rpc.return_value.__enter__.return_value = env
@@ -160,14 +197,15 @@ class SandboxEvaluationTests(unittest.TestCase):
         config = yaml.safe_load((ROOT / "policy/demo_policy/deploy.yml").read_text())
         self.assertEqual(set(config), {"policy_name", "ckpt_name", "action_horizon"})
         with DemoSourceRobotEnv() as provider:
-            provider.create_session(tasks="cover_blocks", num_envs=2, action_type="ee")
+            provider.create_session(tasks="cover_blocks", num_envs=2)
             reset = provider.reset(seeds=[9, 12])
             with link_session(env=provider) as link:
                 private = EnvManager(link)
                 self.assertNotIn("seed", private.model_metadata())
                 self.assertNotIn("seeds", private.model_metadata())
+                self.assertNotIn("action_type", private.model_metadata())
                 env = EnvManager(link, seeds=reset["seeds"])
-                policy = PolicyManager(Model, config, env)
+                policy = PolicyManager(Model, {**config, "action_type": "ee"}, env)
                 cfg = policy.model_cfg
                 self.assertEqual((cfg["bench_name"], cfg["task_name"]), ("MockRobot", "cover_blocks"))
                 self.assertEqual((cfg["action_type"], cfg["env_cfg_type"]), ("ee", "arx_x5"))
@@ -175,7 +213,7 @@ class SandboxEvaluationTests(unittest.TestCase):
                 self.assertEqual(policy.model.action_dim, 16)
                 self.assertEqual(policy.model.robot_action_dim_info, {"arm_dim": [6, 6], "ee_dim": [1, 1]})
                 self.assertFalse(hasattr(env, "take_action_batch"))
-                for key in ("bench_name", "task_name", "action_type", "env_cfg_type", "seed", "num_envs", "gpu_id"):
+                for key in ("bench_name", "task_name", "env_cfg_type", "seed", "num_envs", "gpu_id"):
                     with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
                         PolicyManager(Model, {**config, key: None}, private)
                 with patch.object(Model, "max_num_envs", 1), self.assertRaisesRegex(ValueError, "at most 1"):
@@ -256,7 +294,7 @@ class SandboxEvaluationTests(unittest.TestCase):
                 script = ("import os,sys,time; from pathlib import Path; "
                           "Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(60)")
                 args = SimpleNamespace(mode="debug", task="align_blocks", robot="arx_x5",
-                                       action_type="joint", num_envs=1, max_steps=1, seed=0,
+                                       num_envs=1, max_steps=1, seed=0,
                                        episodes=rounds, timeout_s=1.0, command=[sys.executable, "-c", script, str(pid_file)])
                 grant = SessionAuth("unused", "unused", "grant", 9999999999)
                 with DemoSourceRobotEnv() as env, \
@@ -274,7 +312,7 @@ class SandboxEvaluationTests(unittest.TestCase):
 
     def test_each_round_gets_fresh_seeds_and_a_separate_grant(self):
         args = SimpleNamespace(mode="debug", task="align_blocks", robot="arx_x5",
-                               action_type="joint", num_envs=2, max_steps=1, seed=7,
+                               num_envs=2, max_steps=1, seed=7,
                                episodes=3, timeout_s=20, command=["unused"])
         grants = [SessionAuth("unused", "unused", str(i), 9999999999) for i in range(3)]
         runner = PolicyRunner("demo_policy")

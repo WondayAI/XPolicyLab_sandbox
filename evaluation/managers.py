@@ -34,14 +34,13 @@ class EnvManager:
         if not self.task_specs or len(self.task_specs) != self.num_envs:
             raise ValueError("Expected one task spec per slot")
         first = self.task_specs[0]
-        fields = ("bench_name", "task_name", "env_cfg_type", "action_type")
+        fields = ("bench_name", "task_name", "env_cfg_type")
         for field in fields:
             if not first.get(field) or any(s.get(field) != first[field] for s in self.task_specs):
                 raise ValueError(f"Expected a shared environment-provided {field}")
         self.bench_name = first["bench_name"]
         self.task_name = first["task_name"]
         self.env_cfg_type = first["env_cfg_type"]
-        self.action_type = first["action_type"]
         self.action_spec = first["metadata"]["action_spec"]
         for spec in self.task_specs[1:]:
             for key in ("robot_spec", "action_spec", "state_spec", "camera_spec"):
@@ -90,7 +89,6 @@ class EnvManager:
             "bench_name": self.bench_name,
             "task_name": self.task_name,
             "env_cfg_type": self.env_cfg_type,
-            "action_type": self.action_type,
             "num_envs": self.num_envs,
             "robot_description": self.get_robot_description(),
             "action_spec": deepcopy(self.action_spec),

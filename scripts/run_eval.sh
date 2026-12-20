@@ -40,11 +40,12 @@ if [[ "${10}" == current || "${11}" == current ]]; then
 fi
 activate_eval_python "${11}"
 export CUDA_VISIBLE_DEVICES="$9"
-options=(--mode "${EVAL_ENV_TYPE:-sim}" --benchmark "$2" --task "$3" --robot "$5" --action-type "$6" --seed "$7")
+options=(--mode "${EVAL_ENV_TYPE:-sim}" --benchmark "$2" --task "$3" --robot "$5" --seed "$7")
 if [[ -n "${NUM_ENVS:-}" ]]; then options+=(--num-envs "$NUM_ENVS"); fi
 if [[ -n "${EVAL_MAX_STEPS:-}" ]]; then options+=(--max-steps "$EVAL_MAX_STEPS"); fi
 if [[ -n "${EVAL_EPISODES:-}" ]]; then options+=(--episodes "$EVAL_EPISODES"); fi
 if [[ -n "${EVAL_TIMEOUT_S:-}" ]]; then options+=(--timeout-s "$EVAL_TIMEOUT_S"); fi
 candidate=(bash "$script_dir/run_eval.sh" --candidate "${10}" "$8" --policy "$1")
 if [[ -n "$4" && "$4" != null ]]; then candidate+=(--checkpoint "$4"); fi
+if [[ -n "$6" && "$6" != null ]]; then candidate+=(--action-type "$6"); fi
 exec "$eval_python" -m XPolicyLab.evaluation.examiner "${options[@]}" --command "${candidate[@]}"

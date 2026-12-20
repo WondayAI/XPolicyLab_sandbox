@@ -66,10 +66,10 @@ def make_environment(args):
         class DebugEnv(DemoSourceRobotEnv):
             """Label the SDK's synthetic two-arm fixture with the requested test case."""
 
-            def describe_task(self, task_name, env_cfg_type=None, *, action_type=None):
+            def describe_task(self, task_name, env_cfg_type=None):
                 if env_cfg_type not in ("arx_x5", "aloha_agilex"):
                     raise ValueError("Debug uses two 6-DOF arms (arx_x5 or aloha_agilex)")
-                spec = super().describe_task("align_blocks", env_cfg_type, action_type=action_type)
+                spec = super().describe_task("align_blocks", env_cfg_type)
                 spec.update(bench_name=args.benchmark, task_name=task_name,
                             env_cfg_type=env_cfg_type, instruction=f"Execute {task_name}")
                 return spec
@@ -95,7 +95,7 @@ def examine(url, token, args):
         encoded = args.mode == "debug" and os.environ.get("DEBUG_OBS_ENCODED") == "1"
         encoding = "jpeg" if encoded else "raw"
         session = env.create_session(
-            tasks=args.task, env_cfg_type=args.robot, action_type=args.action_type,
+            tasks=args.task, env_cfg_type=args.robot,
             num_envs=args.num_envs, max_steps=args.max_steps, image_encoding=encoding,
             auto_reset=False, terminate_on_success=False,
         )
@@ -137,7 +137,6 @@ def main():
     parser.add_argument("--benchmark", required=True)
     parser.add_argument("--task", required=True)
     parser.add_argument("--robot", required=True)
-    parser.add_argument("--action-type", choices=("joint", "ee"), required=True)
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--num-envs", type=int)
     parser.add_argument("--max-steps", type=int)
