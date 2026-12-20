@@ -102,9 +102,26 @@ class RobotDescriptionDimsTests(unittest.TestCase):
             self.assertEqual(dims, {"arm_dim": [6], "ee_dim": [0]})
             self.assertEqual(data.get_action_dim(robot, action_spec=actions), 10)
 
+    def test_nested_width_is_not_overridden_by_a_legacy_vector_mode(self):
+        sdk = Path(__file__).resolve().parents[1] / "third_party/robosandbox_api/src"
+        if not (sdk / "robosandbox_api").exists():
+            self.skipTest("Initialize the RoboSandbox SDK submodule")
+        with patch.object(sys, "path", [str(sdk), *sys.path]):
+            from robosandbox_api import field_spec, pose_spec
+
+            actions = {"arm": {"joint_state": field_spec(6), "ee_pose": pose_spec("base")}}
+            self.assertEqual(data.get_action_dim({}, action_spec=actions), 6)
+            with self.assertRaisesRegex(ValueError, "action_spec"):
+                data.get_action_dim({}, "ee", action_spec=actions)
+            del actions["arm"]["joint_state"]
+            self.assertEqual(data.get_action_dim({}, action_spec=actions), 7)
+
     def test_legacy_config_lookup_still_accepts_keyword(self):
         dims = {"arm_dim": [6], "ee_dim": [1]}
         with patch.object(data, "load_yaml", return_value={"config": {"robot": "test_arm"}}), \
              patch.object(data, "load_json", return_value={"test_arm": dims}):
             self.assertEqual(data.get_robot_action_dim_info(env_cfg_type="legacy"), dims)
+            self.assertEqual(data.get_action_dim("legacy"), 7)
             self.assertEqual(data.get_action_dim("legacy", "ee"), 8)
+            with self.assertRaises(ValueError):
+                data.get_action_dim("legacy", None)

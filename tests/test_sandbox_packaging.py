@@ -93,21 +93,44 @@ class SandboxPackagingTests(unittest.TestCase):
     @unittest.skipUnless((SDK / "src/robosandbox_api/__init__.py").is_file(), "SDK checkout required")
     def test_launcher_forwards_optional_arguments(self):
         python = self.work / "python"
-        python.write_text('#!/bin/bash\nprintf "%s\\n" "$@"\n')
+        python.write_text('#!/bin/bash\nprintf "%s\\n" "$CUDA_VISIBLE_DEVICES" "$@"\n')
         python.chmod(0o755)
         self.env.update(PATH=str(self.work) + os.pathsep + self.env["PATH"],
                         EVAL_EPISODES="3", EVAL_TIMEOUT_S="12.5")
         for checkpoint in ("", "null", "relative path/model"):
             with self.subTest(checkpoint=checkpoint):
                 args = self.command("bash", ROOT / "policy/demo_policy/eval.sh", "RoboDojo", "stack_bowls",
-                                    checkpoint, "arx_x5", "joint", "7", "0", "0", "current", "current").splitlines()
+                                    checkpoint, "arx_x5", "7", "2", "4", "current", "current").splitlines()
+                self.assertEqual(args[:3], ["4", "-m", "XPolicyLab.evaluation.examiner"])
+                self.assertEqual(args[args.index("--seed") + 1], "7")
                 self.assertEqual(args[args.index("--episodes") + 1], "3")
                 self.assertEqual(args[args.index("--timeout-s") + 1], "12.5")
-                self.assertNotIn("--action-type", args[:args.index("--command")])
+                self.assertNotIn("--action-type", args)
                 command = args[args.index("--command") + 1:]
                 self.env["XPL_CALLER_PYTHON"] = str(python)
-                expected = ["-m", "XPolicyLab.evaluation.runner", "--policy", "demo_policy"]
+                expected = ["2", "-m", "XPolicyLab.evaluation.runner", "--policy", "demo_policy"]
                 if checkpoint not in ("", "null"):
                     expected += ["--checkpoint", checkpoint]
-                expected += ["--action-type", "joint"]
                 self.assertEqual(self.command(*command).splitlines(), expected)
+
+    def test_demo_stubs_use_checkpoint_name_and_robot(self):
+        for script in ("process_data.sh", "train.sh"):
+            shutil.copy2(ROOT / "policy/demo_policy" / script, self.work)
+        args = ["RoboDojo", "run", "arx_x5"]
+        self.assertIn("/data/RoboDojo-run-arx_x5\n", self.command("bash", "process_data.sh", *args, "10"))
+        self.command("bash", "train.sh", *args, "7", "0")
+        self.assertTrue((self.work / "checkpoints/RoboDojo-run-arx_x5-7").is_dir())
+        for script, extra in (("process_data.sh", ["joint"]), ("train.sh", ["ee", "7", "0"])):
+            result = subprocess.run(["bash", script, *args, *extra], cwd=self.work, env=self.env,
+                                    text=True, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 2)
+
+    def test_removed_argument_is_rejected_before_launch(self):
+        result = subprocess.run(
+            ["bash", ROOT / "policy/demo_policy/eval.sh", "RoboDojo", "stack_bowls",
+             "demo", "arx_x5", "joint", "7", "0", "0", "current", "current"],
+            cwd=self.work, env=self.env, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("ROBOT SEED", result.stderr)
+        self.assertNotIn("ACTION", result.stderr)

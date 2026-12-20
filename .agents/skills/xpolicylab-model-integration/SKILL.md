@@ -20,7 +20,7 @@ Confirm with the user, or state the assumption explicitly in your first reply:
 
 For a new RoboSandbox adapter or a requested migration, use the [migration guide](../../../evaluation/MIGRATION.md) and [demo_policy](../../../policy/demo_policy/README.md).
 
-1. Keep `deploy.yml` model-only and get runtime settings from the session. Use `get_robot_action_dim_info` with the robot description and session specs for arm and hand widths. Use the SDK's `action_dim(action_spec)` for the complete action.
+1. Keep `deploy.yml` model-only and get runtime settings from the session. Use `get_robot_action_dim_info` with the robot description and session specs for arm and hand widths. Use `action_dim(action_spec)` for the default width and `len(flatten_action(action, action_spec))` for the predicted fields.
 2. Define the complete loop directly in [deploy.py](../../../policy/demo_policy/deploy.py) with one entry point, `eval_one_episode(env_manager, policy_manager)`. Use `eval.sh` to start the examiner and policy runner. The examiner owns environment reset and scoring.
 3. Keep lists even for one slot. Call `policy_manager.update_obs(observations, env_ids)` every step. It adds `env_idx` to each observation for `Model.update_obs(obs_list)`. Store history by this ID. Implement `get_action(env_ids)` on the model and call it through `policy_manager.get_action(env_ids)`. Return one sequence of nested actions per requested ID in order, matching `model_cfg["action_spec"]`.
 4. Declare `max_num_envs` and clear per-slot history in `reset()`. Run the target adapter's debug checks with raw and JPEG frames. Use `EVAL_EPISODES=2` to verify model reuse across rounds and test that finishing one slot preserves all other slot IDs.
@@ -68,7 +68,7 @@ Take dimensions from `get_robot_action_dim_info(env_cfg_type)` in `XPolicyLab.ut
 
 Adapter-specific conventions on top of those:
 
-- The standard `eval.sh` argument order is `bench_name task_name ckpt_name env_cfg_type action_type seed policy_gpu_id env_gpu_id policy_env eval_env`. RoboSandbox accepts `current` or Conda environment names. Existing WebSocket adapters document their environment options separately.
+- RoboSandbox `eval.sh` accepts `bench_name task_name ckpt_name env_cfg_type seed policy_gpu_id env_gpu_id policy_env eval_env`. Use `current` or Conda environment names. Existing WebSocket adapters keep their extra `action_type` argument before the seed.
 - **The importable root is `Path(__file__).resolve().parent.parents[2]`** (equivalently `Path(__file__).resolve().parents[3]`) — the parent of the XPolicyLab checkout, since the server imports `XPolicyLab.policy.<POLICY>.model`. Counted from the policy directory, `parents[3]` is especially damaging: it silently shadows modules when inserted at `sys.path[0]`.
 - **Resolve checkpoints with `XPolicyLab.utils.checkpoint_resolver`**: `resolve_checkpoint_root(model_cfg, checkpoints_dir)` covers the shared precedence (explicit `deploy.yml` path key, `ckpt_name` as a path, the concatenated run-dir name, then `checkpoints/<ckpt_name>`). Adapters with an extra naming layer build on `build_run_dir_name` / `candidate_checkpoint_roots` instead of starting over. Checkpoints land in `checkpoints/<bench_name>-<ckpt_name>-<env_cfg_type>-<action_type>-<seed>/`.
 - Observations carry the language prompt under `instruction` (string; fall back to `instructions`). Poses are `[x, y, z, qw, qx, qy, qz]`.

@@ -19,11 +19,11 @@ Eval-only submissions are accepted when training code cannot be open-sourced yet
 
 Follow [demo_policy](policy/demo_policy/README.md) for installation and launch commands. For an existing policy, see the [migration guide](evaluation/MIGRATION.md).
 
-- `eval.sh` starts the examiner and a policy process. The examiner owns session creation, environment reset and scoring. Write the complete loop directly in [deploy.py](policy/demo_policy/deploy.py) with a single entry point, `eval_one_episode(env_manager, policy_manager)`. Use the same list interface for one or many slots.
-- `deploy.yml` holds model settings such as `policy_name`, `ckpt_name` and `action_horizon`. The session supplies the benchmark, task, robot, action type, slot count and specs. Reset seeds are available only when the examiner explicitly shares them. `PolicyManager` rejects reserved environment and WebSocket keys even when set to `null`.
+- `eval.sh` starts the examiner and a policy process. Pass nine arguments in the demo order, with the seed immediately after the robot configuration. The examiner owns session creation, environment reset and scoring. Write the complete loop directly in [deploy.py](policy/demo_policy/deploy.py) with a single entry point, `eval_one_episode(env_manager, policy_manager)`. Use the same list interface for one or many slots.
+- `deploy.yml` holds model settings such as `policy_name`, `ckpt_name` and `action_horizon`. The session supplies the benchmark, task, robot, slot count and specs. Each action selects its arm target through `joint_state` or `ee_pose`. Keep any legacy checkpoint naming logic inside the adapter. Reset seeds are available only when the examiner explicitly shares them. `PolicyManager` rejects reserved environment and WebSocket keys even when set to `null`.
 - In `Model(ModelTemplate)`, declare `max_num_envs` and implement `reset()`, `update_obs(obs_list)` and `get_action(env_ids)`. The default limit is one slot. Verify with `EVAL_EPISODES=2` that weights stay loaded and `reset()` clears every slot's history between rounds.
 - Call `policy_manager.update_obs(observations, env_ids)` on each step. The manager adds the original `env_idx` to each item in `obs_list`. Key model history by this ID. `policy_manager.get_action(env_ids)` calls the model with the same IDs and returns one action sequence per ID in order. Keep this mapping when a slot finishes mid-sequence.
-- Use `get_robot_action_dim_info` with the robot description and session specs for arm and hand widths. Use `robosandbox_api.action_dim(model_cfg["action_spec"])` for the complete nested action width.
+- Use `get_robot_action_dim_info` with the robot description and session specs for arm and hand widths. Use `robosandbox_api.action_dim(spec)` for the default width and `len(robosandbox_api.flatten_action(action, spec))` for a particular action.
 
 ### Existing WebSocket adapters
 

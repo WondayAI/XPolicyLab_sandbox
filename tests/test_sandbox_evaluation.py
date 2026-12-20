@@ -19,12 +19,12 @@ if not (SDK / "src/robosandbox_api/__init__.py").exists():
     raise unittest.SkipTest("Initialize the RoboSandbox submodule for sandbox integration tests")
 if str(SDK) not in sys.path:
     sys.path.insert(0, str(SDK))
-from XPolicyLab.evaluation import EnvManager, PolicyManager
+from XPolicyLab.evaluation import EnvManager, PolicyManager, examiner
 from demos.consumer.evaluation.demo_policy import DemoPolicy, eval_episode as sdk_eval_episode
 from demos.provider.mock_robot import DemoSourceRobotEnv
 from robosandbox_api import ErrorCode, SandboxError, hold_action
 from robosandbox_api.access import SessionAuth, link_session
-from XPolicyLab.evaluation.examiner import benchmark_root, examine
+from XPolicyLab.evaluation.examiner import benchmark_root, examine, make_environment
 from XPolicyLab.evaluation.runner import PolicyRunner, load_config, run_episode
 from XPolicyLab.policy.demo_policy import deploy
 from XPolicyLab.policy.demo_policy.model import Model
@@ -154,11 +154,11 @@ class SandboxEvaluationTests(unittest.TestCase):
             provider.reset(seeds=[1])
             with link_session(env=provider) as link, \
                  patch.object(link, "take_action", wraps=link.take_action) as step:
-                self.assertEqual(run_episode(link, "demo_policy", action_type="ee"), [4])
+                self.assertEqual(run_episode(link, "demo_policy"), [4])
                 for call in step.call_args_list:
                     sent = call.args[0][0]
-                    self.assertEqual(list(sent["left_arm"]), ["ee_pose"])
-                    self.assertEqual(list(sent["right_arm"]), ["ee_pose"])
+                    self.assertEqual(list(sent["left_arm"]), ["joint_state"])
+                    self.assertEqual(list(sent["right_arm"]), ["joint_state"])
 
     def test_local_jpeg_frames_reach_model_in_rgb_with_current_ids(self):
         with DemoSourceRobotEnv() as provider:
@@ -205,12 +205,14 @@ class SandboxEvaluationTests(unittest.TestCase):
                 self.assertNotIn("seeds", private.model_metadata())
                 self.assertNotIn("action_type", private.model_metadata())
                 env = EnvManager(link, seeds=reset["seeds"])
-                policy = PolicyManager(Model, {**config, "action_type": "ee"}, env)
+                policy = PolicyManager(Model, config, env)
                 cfg = policy.model_cfg
                 self.assertEqual((cfg["bench_name"], cfg["task_name"]), ("MockRobot", "cover_blocks"))
-                self.assertEqual((cfg["action_type"], cfg["env_cfg_type"]), ("ee", "arx_x5"))
+                self.assertNotIn("action_type", cfg)
+                self.assertEqual(cfg["env_cfg_type"], "arx_x5")
                 self.assertEqual((cfg["seed"], cfg["seeds"], cfg["num_envs"]), (9, [9, 12], 2))
-                self.assertEqual(policy.model.action_dim, 16)
+                self.assertEqual(policy.model.action_dim, 14)
+                self.assertEqual(policy.model.action_spec, env.action_spec)
                 self.assertEqual(policy.model.robot_action_dim_info, {"arm_dim": [6, 6], "ee_dim": [1, 1]})
                 self.assertFalse(hasattr(env, "take_action_batch"))
                 for key in ("bench_name", "task_name", "env_cfg_type", "seed", "num_envs", "gpu_id"):
@@ -262,6 +264,16 @@ class SandboxEvaluationTests(unittest.TestCase):
             for ckpt in (None, "", " ", "null", " NULL "):
                 self.assertEqual(load_config(config, "demo_policy", ckpt)["ckpt_name"], "pretrained")
             self.assertEqual(load_config(config, "demo_policy", "best")["ckpt_name"], "best")
+
+    def test_runner_rejects_legacy_action_override(self):
+        with self.assertRaises(TypeError):
+            PolicyRunner("demo_policy", action_type="ee")
+        result = subprocess.run(
+            [sys.executable, "-m", "XPolicyLab.evaluation.runner", "--policy", "demo_policy",
+             "--action-type", "ee"], input="", text=True, capture_output=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("unrecognized arguments", result.stderr)
 
     def test_reuse_model_reset_and_seed_visibility(self):
         runner = PolicyRunner("demo_policy")
@@ -331,12 +343,166 @@ class SandboxEvaluationTests(unittest.TestCase):
              patch("XPolicyLab.evaluation.examiner.issue_token", side_effect=grants), \
              patch("XPolicyLab.evaluation.examiner.revoke_token") as revoke:
             examine("unused", "unused", args)
-            worker.assert_called_once_with(args.command, 3, 20)
+            worker.assert_called_once_with(args.command, 3, 20, stop=None)
             self.assertEqual(requests, [("0", [7, 8]), ("1", [9, 10]), ("2", [11, 12])])
             self.assertEqual([c.args[1] for c in revoke.call_args_list], ["0", "1", "2"])
             self.assertIsNone(env.health()["active_session_id"])
 
-    def launch(self, n, mode, *, encoded=False, examiner="current", path=None, episodes=1, checkpoint="demo"):
+    def test_robodojo_replays_distinct_layouts_from_one_seed_group(self):
+        args = SimpleNamespace(mode="sim", benchmark="RoboDojo", task="stack_bowls", robot="arx_x5",
+                               num_envs=2, max_steps=3, seed=7, episodes=2, timeout_s=20, command=["unused"])
+        rpc = Mock()
+        rpc.capabilities.return_value = {"max_slots": 10}
+        rpc.create_session.return_value = {"task_specs": [{"env_cfg_type": "arx_x5"}] * 2, "num_envs": 2}
+        rpc.reset.return_value = {"seeds": [7, 7], "max_steps_per_env": [3, 3]}
+        rpc.finish.return_value = {"scores": [0.5, 1.0], "dones": [True, True], "step_counts": [3, 2]}
+        grant = SessionAuth("unused", "unused", "grant", 9999999999)
+        with patch("XPolicyLab.evaluation.examiner.connect_rpc", return_value=nullcontext(rpc)), \
+             patch("XPolicyLab.evaluation.examiner.policy_worker", return_value=nullcontext(Mock())), \
+             patch("XPolicyLab.evaluation.examiner.issue_token", return_value=grant), \
+             patch("XPolicyLab.evaluation.examiner.revoke_token"):
+            examine("unused", "unused", args)
+        self.assertEqual([c.kwargs for c in rpc.reset.call_args_list], [
+            {"seeds": [7, 7], "layout_ids": [0, 1]},
+            {"seeds": [7, 7], "layout_ids": [2, 3]},
+        ])
+        self.assertEqual(rpc.finish.call_count, 2)
+        rpc.close_session.assert_called_once()
+
+    def test_robotwin_accepts_canonical_robot_name_and_uses_episode_seeds(self):
+        args = SimpleNamespace(mode="sim", benchmark="RoboTwin", task="align_blocks", robot="ARX-X5",
+                               num_envs=1, max_steps=1, seed=7, episodes=2, timeout_s=20, command=["unused"])
+        grant = SessionAuth("unused", "unused", "grant", 9999999999)
+        def drive(payload, number):
+            with link_session(env=env) as link:
+                run_episode(link, "demo_policy", seeds=payload["seeds"])
+
+        with DemoSourceRobotEnv() as env, \
+             patch("XPolicyLab.evaluation.examiner.connect_rpc", return_value=nullcontext(env)), \
+             patch("XPolicyLab.evaluation.examiner.policy_worker", return_value=nullcontext(drive)), \
+             patch("XPolicyLab.evaluation.examiner.issue_token", return_value=grant), \
+             patch("XPolicyLab.evaluation.examiner.revoke_token"), \
+             patch.object(env, "reset", wraps=env.reset) as reset, \
+             patch.object(env, "_build_task_spec", return_value=env._build_task_spec("align_blocks", "arx_x5")):
+            examine("unused", "unused", args)
+            self.assertEqual([c.kwargs for c in reset.call_args_list], [{"seeds": [800000]}, {"seeds": [800001]}])
+
+    def test_debug_robot_aliases_produce_canonical_specs(self):
+        for alias, robot in (("ARX-X5", "arx_x5"), ("ARX_X5", "arx_x5"), ("Aloha-Agilex", "aloha_agilex")):
+            args = SimpleNamespace(mode="debug", benchmark="RoboTwin")
+            with self.subTest(alias=alias), make_environment(args) as env:
+                session = env.create_session(tasks="beat_block_hammer", env_cfg_type=alias)
+                self.assertEqual(session["task_specs"][0]["env_cfg_type"], robot)
+
+    def test_examiner_rejects_incomplete_or_malformed_finish(self):
+        args = SimpleNamespace(mode="debug", benchmark="RoboDojo", task="align_blocks", robot="arx_x5",
+                               num_envs=2, max_steps=3, seed=7, episodes=1, timeout_s=10, command=["unused"])
+        grant = SessionAuth("unused", "unused", "grant", 9999999999)
+        valid = {"dones": [True, True], "step_counts": [3, 3], "scores": [1.0, 1.0]}
+        for bad in (None, {"scores": [1.0]}, {"scores": [0, float("nan")]},
+                    {"step_counts": [0, 3]}, {"step_counts": [4, 3]}, {"dones": [True, False]},
+                    {"summary": {"invalid_env_ids": [0]}}, {"summary": {"valid_count": 1}}):
+            with self.subTest(bad=bad), DemoSourceRobotEnv() as env, \
+                 patch("XPolicyLab.evaluation.examiner.connect_rpc", return_value=nullcontext(env)), \
+                 patch("XPolicyLab.evaluation.examiner.policy_worker", return_value=nullcontext(Mock())), \
+                 patch("XPolicyLab.evaluation.examiner.issue_token", return_value=grant), \
+                 patch("XPolicyLab.evaluation.examiner.revoke_token") as revoke:
+                # The unmodified provider returns zero steps for a worker that exits immediately.
+                if bad is not None:
+                    env.finish = Mock(return_value={**valid, **bad})
+                with self.assertRaisesRegex(RuntimeError, "Invalid evaluation"):
+                    examine("unused", "unused", args)
+                revoke.assert_called_once()
+                self.assertIsNone(env.health()["active_session_id"])
+
+    def test_robodojo_missing_layout_is_not_retried_as_instability(self):
+        args = SimpleNamespace(mode="sim", benchmark="RoboDojo", task="align_blocks", robot="arx_x5",
+                               num_envs=2, max_steps=2, seed=7, episodes=1, timeout_s=10, command=["unused"])
+        missing = SandboxError(ErrorCode.RESET_FAILED, "missing layout", details={"layout_id": 3})
+        unstable = SandboxError(ErrorCode.RESET_FAILED, "unstable", details={"unstable_envs": [0, 1]})
+        with DemoSourceRobotEnv() as env, \
+             patch.object(env, "reset", side_effect=[unstable, missing]) as reset, \
+             patch.object(examiner, "connect_rpc", return_value=nullcontext(env)), \
+             patch.object(examiner, "policy_worker", return_value=nullcontext(Mock())), \
+             patch.object(examiner, "issue_token") as issue:
+            with self.assertRaisesRegex(SandboxError, "missing layout"):
+                examine("unused", "unused", args)
+            self.assertEqual(reset.call_count, 2)
+            issue.assert_not_called()
+            self.assertIsNone(env.health()["active_session_id"])
+
+    def test_robodojo_refills_only_invalid_slots_and_excludes_padding(self):
+        layouts, active, targets = [], [], []
+
+        class UnstableEnv(DemoSourceRobotEnv):
+            def num_envs_limit(self, task, robot):
+                return 2
+
+            def _build_task_spec(self, task_name, env_cfg_type=None):
+                spec = super()._build_task_spec("align_blocks", env_cfg_type)
+                return {**spec, "bench_name": "RoboDojo", "task_name": task_name}
+
+            def _make_obs(self, idx):
+                obs = super()._make_obs(idx)
+                for arm in ("left_arm", "right_arm"):
+                    del obs["state"][arm]["joint_state"]
+                return obs
+
+            def _on_reset(self, session_id, params):
+                ids = params["layout_ids"]
+                layouts.append(ids)
+                if ids == [0, 1]:
+                    raise SandboxError(ErrorCode.RESET_FAILED, "unstable", details={"unstable_envs": [0, 1]})
+                res = super()._on_reset(session_id, params)
+                self.invalid = [i for i, layout in enumerate(ids) if layout in (2, None)]
+                self._dones = [i in self.invalid for i in range(2)]
+                return {**res, "dones": self._dones}
+
+            def _on_take_action(self, session_id, actions, *, batch_id=None, env_ids=None):
+                active.append(env_ids)
+                targets.extend(list(a[arm]) for a in actions for arm in ("left_arm", "right_arm"))
+                return super()._on_take_action(session_id, actions, batch_id=batch_id, env_ids=env_ids)
+
+            def _on_finish(self, session_id, *, batch_id=None):
+                result = super()._on_finish(session_id, batch_id=batch_id)
+                result["summary"]["invalid_env_ids"] = self.invalid
+                return result
+
+        # Exercise real grants, reset snapshots and the variable-length worker
+        # protocol. Only the physics provider is replaced.
+        argv = ["examiner", "--mode", "sim", "--benchmark", "RoboDojo", "--task", "align_blocks_random",
+                "--robot", "arx_x5", "--num-envs", "6", "--max-steps", "2", "--seed", "7",
+                "--timeout-s", "15", "--command", sys.executable, "-B", "-m", "XPolicyLab.evaluation.runner",
+                "--policy", "demo_policy"]
+        with patch.object(sys, "argv", argv), patch.object(examiner, "make_environment", return_value=UnstableEnv()), \
+             patch.object(examiner, "revoke_token", wraps=examiner.revoke_token) as revoke, \
+             patch("builtins.print") as report:
+            examiner.main()
+            self.assertEqual(layouts, [[0, 1], [2, 3], [4, None]])
+            self.assertEqual(active, [[1], [1], [0], [0]])
+            self.assertEqual(targets, [["ee_pose"]] * 8)
+            self.assertEqual(revoke.call_count, 2)
+            self.assertIn("2 trials, mean score=1.000000", str(report.call_args_list))
+
+    def test_twin_continues_after_actual_accepted_seed(self):
+        args = SimpleNamespace(mode="sim", benchmark="RoboTwin", task="beat_block_hammer", robot="arx_x5",
+                               num_envs=1, max_steps=3, seed=0, episodes=2, timeout_s=10, command=["unused"])
+        rpc, run = Mock(), Mock()
+        rpc.capabilities.return_value = {"max_slots": 1}
+        rpc.create_session.return_value = {"num_envs": 1, "task_specs": [{"env_cfg_type": "arx_x5"}]}
+        rpc.reset.side_effect = [{"seeds": [i], "max_steps_per_env": [3]} for i in (100002, 100006)]
+        rpc.finish.return_value = {"dones": [True], "scores": [1.0], "step_counts": [2]}
+        grant = SessionAuth("unused", "unused", "grant", 9999999999)
+        with patch("XPolicyLab.evaluation.examiner.connect_rpc", return_value=nullcontext(rpc)), \
+             patch("XPolicyLab.evaluation.examiner.policy_worker", return_value=nullcontext(run)), \
+             patch("XPolicyLab.evaluation.examiner.issue_token", return_value=grant), \
+             patch("XPolicyLab.evaluation.examiner.revoke_token"):
+            examine("unused", "unused", args)
+        self.assertFalse(rpc.create_session.call_args.kwargs["terminate_on_success"])
+        self.assertEqual([c.kwargs["seeds"] for c in rpc.reset.call_args_list], [[100000], [100003]])
+        self.assertEqual([c.args[0]["seeds"] for c in run.call_args_list], [[100002], [100006]])
+
+    def launch(self, n, *, encoded=False, examiner="current", path=None, episodes=1, checkpoint="demo"):
         paths = [str(Path(sys.executable).parent), os.environ["PATH"]]
         if path:
             paths.insert(0, str(path))
@@ -345,14 +511,14 @@ class SandboxEvaluationTests(unittest.TestCase):
                          EVAL_EPISODES=str(episodes), EVAL_TIMEOUT_S="15")
         return subprocess.run(
             ["bash", str(ROOT / "policy/demo_policy/eval.sh"), "RoboDojo", "stack_bowls",
-             checkpoint, "arx_x5", mode, "7", "0", "0", "current", examiner],
+             checkpoint, "arx_x5", "7", "0", "0", "current", examiner],
             env=child_env, text=True, capture_output=True, timeout=30,
         )
 
     def test_split_process_debug_launcher(self):
-        for n, action_type, encoded in ((1, "joint", False), (3, "ee", True)):
-            with self.subTest(n=n, action_type=action_type, encoded=encoded):
-                result = self.launch(n, action_type, encoded=encoded)
+        for n, encoded in ((1, False), (3, True)):
+            with self.subTest(n=n, encoded=encoded):
+                result = self.launch(n, encoded=encoded)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f"Control steps by slot: {[3] * n}", result.stdout)
                 self.assertIn("image_encoding=" + ("jpeg" if encoded else "raw"), result.stdout)
@@ -360,13 +526,13 @@ class SandboxEvaluationTests(unittest.TestCase):
                 self.assertIn("[MAIN] eval finished", result.stdout)
 
     def test_debug_respects_provider_capacity(self):
-        result = self.launch(9, "joint")
+        result = self.launch(9)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("max_slots=8", result.stderr)
         self.assertNotIn("[POLICY]", result.stdout)
 
     def test_multiple_resets_over_rpc(self):
-        result = self.launch(2, "ee", encoded=True, episodes=3, checkpoint="null")
+        result = self.launch(2, encoded=True, episodes=3, checkpoint="null")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.count("Control steps by slot: [3, 3]"), 3)
         self.assertEqual(result.stdout.count("Scores: [1.0, 1.0]"), 3)
@@ -387,7 +553,7 @@ class SandboxEvaluationTests(unittest.TestCase):
             hook = base / "etc/profile.d/conda.sh"
             hook.parent.mkdir(parents=True)
             hook.write_text(f'conda() {{ export CONDA_PREFIX="{base}/$2"; export PATH="$CONDA_PREFIX/bin:$PATH"; }}\n')
-            result = self.launch(1, "joint", examiner="examiner", path=conda.parent)
+            result = self.launch(1, examiner="examiner", path=conda.parent)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((base / "log").read_text().splitlines(), [
                 "examiner XPolicyLab.evaluation.examiner", "caller XPolicyLab.evaluation.runner",

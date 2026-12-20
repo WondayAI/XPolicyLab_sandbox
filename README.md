@@ -219,7 +219,7 @@ git submodule update --init third_party/robosandbox_api
 (
   cd policy/demo_policy
   bash install.sh
-  EVAL_ENV_TYPE=debug NUM_ENVS=3 bash eval.sh RoboDojo stack_bowls demo arx_x5 joint 0 0 0 current current
+  EVAL_ENV_TYPE=debug NUM_ENVS=3 bash eval.sh RoboDojo stack_bowls demo arx_x5 0 0 0 current current
 )
 ```
 
@@ -257,7 +257,15 @@ For the RoboDojo environment client, mount `XPolicyLab/` beside the simulator-si
 
 ## 🔄 Common Workflow
 
-Most adapters expose the same top-level shape. Some policies add extra arguments, consume upstream-native datasets, or skip training support. Follow the policy README when it differs from this template.
+For RoboSandbox, [demo_policy](policy/demo_policy/README.md) takes nine arguments. The fifth argument is the seed. Each action specifies its own target fields.
+
+```bash
+cd policy/demo_policy
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
+  <policy_gpu_id> <env_gpu_id> <policy_env> <eval_env>
+```
+
+Existing WebSocket adapters generally use the workflow below. Follow the policy README for adapter-specific arguments and checkpoint naming.
 
 ```bash
 cd policy/<POLICY>
@@ -271,7 +279,7 @@ bash process_data.sh <bench_name> <ckpt_name> <env_cfg_type> <action_type> [extr
 # Optional: train.
 bash train.sh <bench_name> <ckpt_name> <env_cfg_type> <action_type> <seed> <gpu_id> [extra_args...]
 
-# Evaluate on one machine.
+# Evaluate a WebSocket adapter on one machine.
 bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
   <policy_gpu_id> <env_gpu_id> <policy_env_or_uv_path> <eval_env_conda_env>
 ```
@@ -280,7 +288,7 @@ bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <
 
 ### What the arguments mean
 
-When you run `eval.sh`, you are mostly answering: **which benchmark family**, **which task to run now**, **which checkpoint to load**, **which robot setup**, **joint or end-effector actions**, and **which seed**. The same names travel through `process_data.sh`, `train.sh`, and `eval.sh`, so you do not have to rename things at every step.
+The table covers the shared settings and the additional arguments used by WebSocket adapters. RoboSandbox policies can resolve legacy checkpoint names inside the adapter.
 
 
 | Argument                       | In plain English                                                                 | Examples                                                                 |
@@ -289,7 +297,7 @@ When you run `eval.sh`, you are mostly answering: **which benchmark family**, **
 | `task_name`                    | The task the environment client should run right now                             | `stack_bowls`, `push_T` — can differ from the tasks seen during training |
 | `ckpt_name`                    | Which weights to load: a short run nickname, the full run folder name, or a path | `cotrain`, `RoboDojo-cotrain-arx_x5-joint-0`, `checkpoints/my_run/`      |
 | `env_cfg_type`                 | Robot / camera / scene configuration key                                         | `arx_x5`                                                                 |
-| `action_type`                  | Action space the policy outputs                                                  | usually `joint` or `ee`                                                  |
+| `action_type`                  | Action space for existing WebSocket adapters                                                  | usually `joint` or `ee`                                                  |
 | `seed`                         | Training or evaluation seed / layout id                                          | `0`, `1`, `2`                                                            |
 | `policy_gpu_id` / `env_gpu_id` | Which GPU runs the model vs. the simulator/client                                | `0`, `1`                                                                 |
 | `policy_env_or_uv_path`        | Conda env name or uv env path for the policy server                              | your policy-side env                                                     |
@@ -347,7 +355,7 @@ bash setup_eval_env_client.sh \
 
 ## 📐 Standard Data Formats
 
-The formats below cover existing WebSocket clients and offline trajectories. [demo_policy](policy/demo_policy/README.md) uses nested SDK fields. Use `robosandbox_api.action_dim(model_cfg["action_spec"])` for the full action width. For arm and hand widths, pass the robot description and session specs to `get_robot_action_dim_info`.
+The formats below cover existing WebSocket clients and offline trajectories. [demo_policy](policy/demo_policy/README.md) uses nested SDK fields. `robosandbox_api.action_dim(spec)` gives the default width of the action spec. `len(robosandbox_api.flatten_action(action, spec))` gives the width of a specific prediction. For arm and hand widths, pass the robot description and session specs to `get_robot_action_dim_info`.
 
 ### Decode only through `decode_image_bit`
 

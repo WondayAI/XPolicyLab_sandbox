@@ -334,9 +334,18 @@ def get_batch_size(env_cfg_type):
     return sim_info['scene']['num_envs']
 
 
-def get_action_dim(env_cfg_type, action_type="joint", *, action_spec=None):
-    """Return the declared Sandbox action width or the legacy packed arm width."""
+_UNSPECIFIED_MODE = object()
+
+
+def get_action_dim(env_cfg_type, action_type=_UNSPECIFIED_MODE, *, action_spec=None):
+    """Use a nested spec's default fields or a legacy vector mode (default joint).
+
+    For a concrete nested action, use len(flatten_action(action, action_spec))
+    when its fields differ from the defaults.
+    """
     if action_spec is not None:
+        if action_type is not _UNSPECIFIED_MODE:
+            raise ValueError("Pass either action_spec or a legacy action_type, never both")
         from robosandbox_api import action_dim, check_action_spec
 
         check_action_spec(action_spec)
@@ -344,7 +353,8 @@ def get_action_dim(env_cfg_type, action_type="joint", *, action_spec=None):
     robot_action_dim_info = get_robot_action_dim_info(env_cfg_type)
     if isinstance(env_cfg_type, Mapping) and set(env_cfg_type.get("parts", {})) - _ARM_PARTS:
         raise ValueError("Pass action_spec to include controls beyond the arms and hands")
-    return sum(get_robot_state_schema(action_type, robot_action_dim_info).values())
+    mode = "joint" if action_type is _UNSPECIFIED_MODE else action_type
+    return sum(get_robot_state_schema(mode, robot_action_dim_info).values())
 
 # Two image bit stream formats exist in XPolicyLab data, and both decode to RGB.
 #

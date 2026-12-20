@@ -109,6 +109,11 @@ class PolicyManager:
         conflicts = sorted(reserved.intersection(config))
         if conflicts:
             raise ValueError(f"Remove environment settings from policy config: {conflicts}")
+        allowed = getattr(model_class, "deployment_keys", None)
+        if allowed is not None:
+            unknown = sorted(set(config).difference(allowed), key=str)
+            if unknown:
+                raise ValueError(f"Unknown policy settings: {unknown}")
         limit = getattr(model_class, "max_num_envs", 1)
         if limit is not None and (type(limit) is not int or limit < 1):
             raise ValueError("max_num_envs must be a positive integer or None")
@@ -144,8 +149,8 @@ class PolicyManager:
         self.model.update_obs(observations)
 
     def get_action(self, env_ids=None):
-        ids = list(range(self.model_cfg["num_envs"])) if env_ids is None else env_ids
-        return self.model.get_action(ids)
+        """Let the model default to its currently buffered slots, in observation order."""
+        return self.model.get_action(env_ids)
 
     def close(self):
         close = getattr(self.model, "close", None)

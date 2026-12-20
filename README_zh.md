@@ -220,7 +220,7 @@ git submodule update --init third_party/robosandbox_api
 (
   cd policy/demo_policy
   bash install.sh
-  EVAL_ENV_TYPE=debug NUM_ENVS=3 bash eval.sh RoboDojo stack_bowls demo arx_x5 joint 0 0 0 current current
+  EVAL_ENV_TYPE=debug NUM_ENVS=3 bash eval.sh RoboDojo stack_bowls demo arx_x5 0 0 0 current current
 )
 ```
 
@@ -258,7 +258,15 @@ bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> \
 
 ## 🔄 通用工作流
 
-多数 adapter 顶层形态相同。有的策略会增加额外参数、吃上游原生数据集，或不支持训练。与本文模板不一致时，以该策略 README 为准。
+RoboSandbox 的 [demo_policy](policy/demo_policy/README.md) 接受九个参数，第五个参数为种子。每条动作通过自身字段指定控制目标。
+
+```bash
+cd policy/demo_policy
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
+  <policy_gpu_id> <env_gpu_id> <policy_env> <eval_env>
+```
+
+现有 WebSocket 适配器通常使用以下流程。策略特有的参数和 checkpoint 命名以各自的 README 为准。
 
 ```bash
 cd policy/<POLICY>
@@ -272,7 +280,7 @@ bash process_data.sh <bench_name> <ckpt_name> <env_cfg_type> <action_type> [extr
 # Optional: train.
 bash train.sh <bench_name> <ckpt_name> <env_cfg_type> <action_type> <seed> <gpu_id> [extra_args...]
 
-# Evaluate on one machine.
+# Evaluate a WebSocket adapter on one machine.
 bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
   <policy_gpu_id> <env_gpu_id> <policy_env_or_uv_path> <eval_env_conda_env>
 ```
@@ -281,7 +289,7 @@ bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <
 
 ### 参数含义
 
-跑 `eval.sh` 时，你主要在回答：**哪个 benchmark 家族**、**现在跑哪个任务**、**加载哪个 checkpoint**、**哪套机器人配置**、**关节还是末端动作**、**哪个 seed**。同一套名字贯穿 `process_data.sh`、`train.sh` 与 `eval.sh`，不必每步改名。
+下表列出共用设置和 WebSocket 适配器的额外参数。RoboSandbox 策略可以在适配器内部解析旧 checkpoint 名称。
 
 
 | 参数                             | 通俗含义                         | 示例                                                                |
@@ -290,7 +298,7 @@ bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <
 | `task_name`                    | 环境 client 现在要跑的任务            | `stack_bowls`、`push_T` —— 可与训练时见过的任务不同                            |
 | `ckpt_name`                    | 要加载的权重：短昵称、完整 run 目录名，或路径    | `cotrain`、`RoboDojo-cotrain-arx_x5-joint-0`、`checkpoints/my_run/` |
 | `env_cfg_type`                 | 机器人 / 相机 / 场景配置键             | `arx_x5`                                                          |
-| `action_type`                  | 策略输出的动作空间                    | 通常为 `joint` 或 `ee`                                                |
+| `action_type`                  | 现有 WebSocket 适配器的动作空间                    | 通常为 `joint` 或 `ee`                                                |
 | `seed`                         | 训练或评测 seed / 布局 id           | `0`、`1`、`2`                                                       |
 | `policy_gpu_id` / `env_gpu_id` | 模型与仿真/client 各用哪张 GPU        | `0`、`1`                                                           |
 | `policy_env_or_uv_path`        | 策略 server 的 conda 环境名或 uv 路径 | 你的策略侧环境                                                           |
@@ -348,7 +356,7 @@ bash setup_eval_env_client.sh \
 
 ## 📐 标准数据格式
 
-以下格式适用于现有 WebSocket 客户端和离线轨迹。[demo_policy](policy/demo_policy/README.md) 使用 SDK 的嵌套字段。通过 `robosandbox_api.action_dim(model_cfg["action_spec"])` 获取完整动作维度。若要获取机械臂和手部维度，将机器人描述和会话规格传给 `get_robot_action_dim_info`。
+以下格式适用于现有 WebSocket 客户端和离线轨迹。[demo_policy](policy/demo_policy/README.md) 使用 SDK 的嵌套字段。`robosandbox_api.action_dim(spec)` 返回动作规格的默认维度，`len(robosandbox_api.flatten_action(action, spec))` 返回某条预测动作的实际维度。若要获取机械臂和手部维度，将机器人描述和会话规格传给 `get_robot_action_dim_info`。
 
 ### 图像解码只能走 `decode_image_bit`
 
