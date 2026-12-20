@@ -5,7 +5,7 @@ description: Integrate a robot policy into XPolicyLab as a policy/<POLICY>/ adap
 
 # XPolicyLab Model Integration
 
-Add each policy as a self-contained `policy/<POLICY>/` adapter; keep upstream model code unchanged where possible. `policy/demo_policy/` is the minimal reference — mirror it unless the model truly needs more.
+Add each policy as a self-contained `policy/<POLICY>/` adapter. Keep upstream model code unchanged where possible. Choose the reference that matches the evaluation path.
 
 ## Before starting
 
@@ -16,12 +16,23 @@ Confirm with the user, or state the assumption explicitly in your first reply:
 - Whether this is a full integration or eval-only (no `process_data.sh` / `train.sh`).
 - Which conda/uv environment to use for the policy side.
 
-## Workflow
+## Choose the evaluation path
 
-1. Read `policy/demo_policy/` (`model.py`, `deploy.py`, `deploy.yml`, `eval.sh`, `README.md`), then the upstream model's inference API, dependencies, and checkpoint layout.
-2. Scaffold: `bash scripts/create_policy.sh <POLICY>` (copies `demo_policy`).
+For a new RoboSandbox adapter or a requested migration, use the [migration guide](../../../evaluation/MIGRATION.md) and [demo_policy](../../../policy/demo_policy/README.md).
+
+1. Keep `deploy.yml` model-only and get runtime settings from the session. Use `get_robot_action_dim_info` with the robot description and session specs for arm and hand widths. Use the SDK's `action_dim(action_spec)` for the complete action.
+2. Define the complete loop directly in [deploy.py](../../../policy/demo_policy/deploy.py) with one entry point, `eval_one_episode(env_manager, policy_manager)`. Use `eval.sh` to start the examiner and policy runner. The examiner owns environment reset and scoring.
+3. Keep lists even for one slot. Call `policy_manager.update_obs(observations, env_ids)` every step. It adds `env_idx` to each observation for `Model.update_obs(obs_list)`. Store history by this ID. Implement `get_action(env_ids)` on the model and call it through `policy_manager.get_action(env_ids)`. Return one sequence of nested actions per requested ID in order, matching `model_cfg["action_spec"]`.
+4. Declare `max_num_envs` and clear per-slot history in `reset()`. Run the target adapter's debug checks with raw and JPEG frames. Use `EVAL_EPISODES=2` to verify model reuse across rounds and test that finishing one slot preserves all other slot IDs.
+
+For an existing WebSocket adapter, follow the workflow below. Keep the shared RGB, data conversion, checkpoint and documentation conventions for both paths.
+
+## Existing WebSocket workflow
+
+1. Read the adapter and its upstream model's inference API, dependencies and checkpoint layout.
+2. Use `policy/AHA_WAM/` as a WebSocket reference. The scaffold script copies the RoboSandbox demo.
 3. Implement `model.py` first (contract below). The policy server imports `XPolicyLab.policy.<POLICY>.model`, so keep the directory importable (`__init__.py`). Put environment setup in `install.sh`; add `process_data.sh` / `train.sh` only if the model supports them. If the policy trains on LeRobot data, default to the official converters — `scripts/transform_lerobot_v21_format.py` / `scripts/transform_lerobot_v30_format.py`, or a prepared export produced by them — and let `process_data.sh` only link and normalize the dataset; write a custom converter only when the model needs a layout the official keys cannot express, and document that deviation.
-4. Keep `deploy.py` aligned with `policy/demo_policy/deploy.py` unless the environment loop truly differs. Put runtime defaults in `deploy.yml`, keeping the whole key set from `policy/demo_policy/deploy.yml` — `policy_name` (equal to the directory name), `protocol: ws`, `host`, `port`, plus the per-run fields the setup scripts override. Keep a key even where the scripts already default it.
+4. Retain the WebSocket `eval_one_episode*` exports and the full [WebSocket configuration](../../../CONTRIBUTING.md#deployyml), including `policy_name`, `protocol: ws`, `host`, `port` and the fields the setup scripts override.
 5. Debug without a simulator, from `policy/<POLICY>/`:
 
    ```bash
@@ -35,7 +46,7 @@ Confirm with the user, or state the assumption explicitly in your first reply:
 6. Static checks from the repo root: `bash -n policy/<POLICY>/*.sh` and `python -m py_compile policy/<POLICY>/model.py policy/<POLICY>/deploy.py`.
 7. Write `policy/<POLICY>/README.md`: install, data, train, and eval commands, supported `action_type` / `env_cfg_type`, checkpoint layout, known limitations. An adapter that trains on LeRobot data must also declare, under `Data Processing`, the dataset version and whether its keys match the official converters (README, [Official LeRobot conversion](../../../README.md#official-lerobot-conversion)) — naming the converter or prepared export when they do, and the deviation when they do not.
 
-## Model contract (`model.py`)
+## WebSocket model contract (`model.py`)
 
 Define `class Model(ModelTemplate)`, importing `ModelTemplate` from `XPolicyLab.model_template`:
 
@@ -57,14 +68,14 @@ Take dimensions from `get_robot_action_dim_info(env_cfg_type)` in `XPolicyLab.ut
 
 Adapter-specific conventions on top of those:
 
-- `eval.sh` positional args, same for all adapters: `bench_name task_name ckpt_name env_cfg_type action_type seed policy_gpu_id env_gpu_id policy_env_or_uv_path eval_env_conda_env`.
+- The standard `eval.sh` argument order is `bench_name task_name ckpt_name env_cfg_type action_type seed policy_gpu_id env_gpu_id policy_env eval_env`. RoboSandbox accepts `current` or Conda environment names. Existing WebSocket adapters document their environment options separately.
 - **The importable root is `Path(__file__).resolve().parent.parents[2]`** (equivalently `Path(__file__).resolve().parents[3]`) — the parent of the XPolicyLab checkout, since the server imports `XPolicyLab.policy.<POLICY>.model`. Counted from the policy directory, `parents[3]` is especially damaging: it silently shadows modules when inserted at `sys.path[0]`.
 - **Resolve checkpoints with `XPolicyLab.utils.checkpoint_resolver`**: `resolve_checkpoint_root(model_cfg, checkpoints_dir)` covers the shared precedence (explicit `deploy.yml` path key, `ckpt_name` as a path, the concatenated run-dir name, then `checkpoints/<ckpt_name>`). Adapters with an extra naming layer build on `build_run_dir_name` / `candidate_checkpoint_roots` instead of starting over. Checkpoints land in `checkpoints/<bench_name>-<ckpt_name>-<env_cfg_type>-<action_type>-<seed>/`.
 - Observations carry the language prompt under `instruction` (string; fall back to `instructions`). Poses are `[x, y, z, qw, qx, qy, qz]`.
-- Trajectory HDF5 files store a singular `instruction` string and camera extrinsics as `extrinsic_matrix`; runtime observations use `extrinsics_matrix`.
-- Full observation/trajectory format trees live in the repo README under "Standard Data Formats".
+- Trajectory HDF5 files store a singular `instruction` string and camera extrinsics as `extrinsic_matrix`. WebSocket observations use `extrinsics_matrix`. RoboSandbox uses `extrinsics` when calibration is visible.
+- The repo README's "Standard Data Formats" section covers WebSocket observations and offline trajectories. For RoboSandbox, read the session specs.
 
-## Debug-mode troubleshooting
+## WebSocket debug-mode troubleshooting
 
 | Symptom | Usual cause |
 | --- | --- |

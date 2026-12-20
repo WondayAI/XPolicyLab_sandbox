@@ -113,6 +113,12 @@ XPolicyLab separates model-side dependencies from environment-side dependencies,
 <p><em>Infrastructure of XPolicyLab. One adapter serves benchmarks, simulators, and physical robots.</em></p>
 </div>
 
+**RoboSandbox evaluation.** [demo_policy](policy/demo_policy/README.md) defines the entire loop in [deploy.py](policy/demo_policy/deploy.py). Its only entry point is `eval_one_episode(env_manager, policy_manager)`. The examiner configures the session, resets the environments with seeds and scores each round. The policy's `deploy.yml` contains only model settings.
+
+The policy uses lists even for one slot. It reads `get_obs(env_ids=env_ids)["observations"]` and calls `policy_manager.update_obs(observations, env_ids)`. The manager adds `env_idx` to each observation before calling `Model.update_obs(obs_list)`. Both the manager and model use `get_action(env_ids)` to return one action sequence per ID in order. The loop sends one step at a time with `take_action(actions, env_ids=env_ids)`.
+
+**Existing policy servers.** The diagram, adapter layout and model interface below describe the WebSocket workflow used by existing policies. Check each policy's README for its launcher.
+
 ```text
 Policy environment                         Evaluation / benchmark environment
 ------------------                         ----------------------------------
@@ -121,7 +127,7 @@ policy server                              environment client
 deploy.yml deployment config               benchmark task and observation API
 ```
 
-A typical adapter contains:
+A typical WebSocket adapter has this layout.
 
 ```text
 policy/<POLICY>/
@@ -139,9 +145,9 @@ policy/<POLICY>/
 └── model.py                     # model adapter, served by the policy server
 ```
 
-`model.py` implements the model-facing API. `deploy.py` bridges environment observations to model-server calls. Use [policy/demo_policy](policy/demo_policy/README.md) as the minimal adapter reference.
+`model.py` implements the model-facing API. `deploy.py` bridges environment observations to model-server calls. See [AHA_WAM](policy/AHA_WAM/README.md) for a WebSocket adapter.
 
-`model.py` should define a `Model` class with this shape:
+The WebSocket policy server calls the following methods on `Model`.
 
 
 | Method                                | Contract                                                                                                                                                                  |
@@ -206,7 +212,20 @@ cd XPolicyLab
 pip install -e .
 ```
 
-You do not need a simulator to start model-side development: the bundled downloader fetches prepared RoboDojo data — several simulator export versions plus HDF5 `RoboDojo_real` real-world data — for training and offline debugging. If you use `XPolicyLab/` as a subpackage inside the RoboDojo repository, follow RoboDojo's own data download scripts instead.
+**Run [demo_policy](policy/demo_policy/README.md) on a CPU.** This two-process check uses the SDK mock robot and your current Python environment. You need access to the SDK submodule. You can skip datasets, checkpoints, external `env_cfg/` files and simulators.
+
+```bash
+git submodule update --init third_party/robosandbox_api
+(
+  cd policy/demo_policy
+  bash install.sh
+  EVAL_ENV_TYPE=debug NUM_ENVS=3 bash eval.sh RoboDojo stack_bowls demo arx_x5 joint 0 0 0 current current
+)
+```
+
+Look for three slot counts and `[MAIN] eval finished`. The mock score measures steps completed. To [reuse one model across rounds](policy/demo_policy/README.md#3-reuse-one-model-across-rounds), set `EVAL_EPISODES` to the number of rounds per slot. `EVAL_TIMEOUT_S` limits policy time per round and defaults to 3600 seconds. The following data download is optional.
+
+The bundled downloader fetches prepared RoboDojo data for training and offline debugging. If you use `XPolicyLab/` as a subpackage inside the RoboDojo repository, follow RoboDojo's own data download scripts instead.
 
 Download a small Hugging Face demo bundle and keep the data next to `XPolicyLab/`:
 
@@ -225,18 +244,7 @@ demo_env/
 
 The same script pulls the full exports — `hdf5`, `lerobot_v3.0`, `lerobot_v2.1`, and `real` (real-world HDF5) — each into its own `../data/` folder. The two LeRobot exports come from the [official converters](#official-lerobot-conversion), so you can regenerate them for your own task subset or resolution.
 
-Before running `eval.sh`, prepare Conda environments with the required dependencies and benchmark metadata (`<env_cfg_type>.yml`, `robot/_robot_info.json`, and `sim/<sim>.yml`) under `../env_cfg/`. Data downloads do not include this metadata. The example below uses `base` for both processes.
-
-With this setup, you can test data conversion, model loading, training scripts, and debug-mode evaluation before connecting to a simulator-backed benchmark.
-
-```bash
-export EVAL_ENV_TYPE=debug
-cd policy/demo_policy
-bash install.sh
-bash eval.sh RoboDojo stack_bowls demo arx_x5 joint 0 0 0 base base
-```
-
-The template for any adapter is the same — swap `demo_policy` and the argument values:
+**Debug an existing WebSocket adapter.** Prepare Conda environments with the required dependencies and benchmark metadata (`<env_cfg_type>.yml`, `robot/_robot_info.json`, and `sim/<sim>.yml`) under `../env_cfg/`. Data downloads omit this metadata. From the checkout root, adapt the following command to the policy's README.
 
 ```bash
 export EVAL_ENV_TYPE=debug
@@ -245,7 +253,7 @@ bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> \
   <seed> <policy_gpu_id> <env_gpu_id> <policy_env_or_uv_path> <eval_env_conda_env>
 ```
 
-For RoboDojo simulation, mount `XPolicyLab/` beside the simulator-side `env_cfg/`, `scripts/`, `src/eval_client/`, and `task/` directories.
+For the RoboDojo environment client, mount `XPolicyLab/` beside the simulator-side `env_cfg/`, `scripts/`, `src/eval_client/`, and `task/` directories.
 
 ## 🔄 Common Workflow
 
@@ -302,7 +310,9 @@ bash eval.sh RoboDojo stack_bowls cotrain arx_x5 joint 0 0 0 aha_wam robodojo
 
 ## 🔌 Deployment Flow
 
-During evaluation, the policy server and the environment client talk over websocket. That split is what lets you keep Isaac Sim / robot drivers on one machine and a heavy VLA on another.
+**RoboSandbox.** [demo_policy](policy/demo_policy/README.md) uses `eval.sh` to start the examiner and policy process. The last two arguments accept `current` or Conda environment names. Choose `EVAL_ENV_TYPE=debug` or `sim` (default). The demo guide also explains how to join an existing episode.
+
+**Existing WebSocket adapters.** The policy server and environment client can run on separate machines. The commands and backend choices below apply to this workflow.
 
 For same-machine evaluation, `eval.sh` is enough — it starts the server, runs the client, and cleans up when you are done.
 
@@ -337,7 +347,7 @@ bash setup_eval_env_client.sh \
 
 ## 📐 Standard Data Formats
 
-XPolicyLab standardizes the observation and trajectory dictionaries passed between adapters, converters, and environment clients. Individual policies may convert this standard format into their upstream-native format.
+The formats below cover existing WebSocket clients and offline trajectories. [demo_policy](policy/demo_policy/README.md) uses nested SDK fields. Use `robosandbox_api.action_dim(model_cfg["action_spec"])` for the full action width. For arm and hand widths, pass the robot description and session specs to `get_robot_action_dim_info`.
 
 ### Decode only through `decode_image_bit`
 
@@ -526,7 +536,7 @@ Policies may also use upstream-native layouts or explicit paths in `deploy.yml`.
 
 Community policies are welcome — open a PR that adds `policy/<POLICY>/`. A PR is also **required** to enter the official [RoboDojo](https://robodojo-benchmark.com/LeaderBoard) and [RoboTwin](https://robotwin-platform.github.io/leaderboard) leaderboards, together with the checkpoint that reproduces your results.
 
-How to scaffold an adapter, what a submission must contain, the checks to run before a PR, and the PR template all live in [CONTRIBUTING.md](CONTRIBUTING.md). Start from [policy/demo_policy](policy/demo_policy/README.md), or `bash scripts/create_policy.sh <POLICY_NAME>`.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for both evaluation workflows, checks and the PR template. For a new RoboSandbox adapter, `bash scripts/create_policy.sh <POLICY_NAME>` copies [demo_policy](policy/demo_policy/README.md). Set `policy_name` in `deploy.yml` to the new directory name.
 
 ## 🤖 Coding Agents
 
@@ -535,7 +545,7 @@ Two skills under [.agents/skills](.agents/skills) are loaded by Cursor, Claude C
 - `xpolicylab-model-integration` — build an adapter. A prompt like `Integrate <POLICY_NAME> into XPolicyLab` is enough.
 - `xpolicylab-adapter-check` — audit one before a PR (`Check policy/<POLICY_NAME>`).
 
-The paste-in checklist for agents that load none of these is in [CONTRIBUTING.md](CONTRIBUTING.md#using-a-coding-agent).
+Specify the evaluation workflow. See [CONTRIBUTING.md](CONTRIBUTING.md#using-a-coding-agent) for the WebSocket checklist and [demo_policy](policy/demo_policy/README.md) for RoboSandbox.
 
 ## 📝 Citation
 

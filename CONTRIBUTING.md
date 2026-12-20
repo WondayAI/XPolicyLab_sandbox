@@ -6,21 +6,30 @@ Two bundled Agent Skills automate most of this: `xpolicylab-model-integration` b
 
 ## Getting started
 
-The fastest route is to copy the reference adapter, keep the XPolicyLab boundary small, and debug before touching a simulator:
-
-1. **Read [policy/demo_policy](policy/demo_policy/README.md)** — `model.py`, `deploy.py`, `deploy.yml`, and the `eval.sh` / `setup_eval_policy_server.sh` / `setup_eval_env_client.sh` trio.
-2. **Scaffold** with `bash scripts/create_policy.sh <POLICY_NAME>`, then fill in its README.
-3. **Implement `model.py` first**, keeping `bench_name`, `task_name`, `ckpt_name`, `env_cfg_type`, `action_type`, and `seed` consistent across data, training, and eval (README, [Common Workflow](README.md#-common-workflow)).
-4. **Put deployment defaults in `deploy.yml`** and keep `deploy.py` aligned with `demo_policy/deploy.py` unless the environment loop truly differs.
-5. **Run [Testing](#testing)**, then move to `EVAL_ENV_TYPE=sim` or a split-machine deployment (README, [Deployment Flow](README.md#-deployment-flow)).
+1. **Identify the evaluation flow.** [demo_policy](policy/demo_policy/README.md) demonstrates policy-driven RoboSandbox evaluation. Existing WebSocket adapters such as [AHA_WAM](policy/AHA_WAM/README.md) use a policy server. Preserve an existing adapter's workflow unless a migration is requested.
+2. **Scaffold a new RoboSandbox adapter** with `bash scripts/create_policy.sh <POLICY_NAME>`. This copies `policy/demo_policy/`. Set `policy_name` in `deploy.yml` to the new directory name and update the README.
+3. **Implement `model.py`** and follow the matching [adapter standard](#adapter-standard) for `deploy.py`, `deploy.yml` and the launcher.
+4. **Run [Testing](#testing)** before connecting to a simulator.
 
 Eval-only submissions are accepted when training code cannot be open-sourced yet: say so in the PR, notify the maintainers ([Contact](README.md#-contact)), and share a timeline. For leaderboard evaluation, attach a checkpoint download script (Hugging Face or ModelScope preferred).
 
 ## Adapter Standard
 
-### Files
+### Policy-driven RoboSandbox adapters
 
-Scaffold with `bash scripts/create_policy.sh <POLICY>` (copies `policy/demo_policy/`), then keep:
+Follow [demo_policy](policy/demo_policy/README.md) for installation and launch commands. For an existing policy, see the [migration guide](evaluation/MIGRATION.md).
+
+- `eval.sh` starts the examiner and a policy process. The examiner owns session creation, environment reset and scoring. Write the complete loop directly in [deploy.py](policy/demo_policy/deploy.py) with a single entry point, `eval_one_episode(env_manager, policy_manager)`. Use the same list interface for one or many slots.
+- `deploy.yml` holds model settings such as `policy_name`, `ckpt_name` and `action_horizon`. The session supplies the benchmark, task, robot, action type, slot count and specs. Reset seeds are available only when the examiner explicitly shares them. `PolicyManager` rejects reserved environment and WebSocket keys even when set to `null`.
+- In `Model(ModelTemplate)`, declare `max_num_envs` and implement `reset()`, `update_obs(obs_list)` and `get_action(env_ids)`. The default limit is one slot. Verify with `EVAL_EPISODES=2` that weights stay loaded and `reset()` clears every slot's history between rounds.
+- Call `policy_manager.update_obs(observations, env_ids)` on each step. The manager adds the original `env_idx` to each item in `obs_list`. Key model history by this ID. `policy_manager.get_action(env_ids)` calls the model with the same IDs and returns one action sequence per ID in order. Keep this mapping when a slot finishes mid-sequence.
+- Use `get_robot_action_dim_info` with the robot description and session specs for arm and hand widths. Use `robosandbox_api.action_dim(model_cfg["action_spec"])` for the complete nested action width.
+
+### Existing WebSocket adapters
+
+The file layout, model interface, YAML example and launch scripts below apply to the existing policy-server workflow. See [AHA_WAM](policy/AHA_WAM/README.md) for a WebSocket example.
+
+#### Files
 
 ```text
 policy/<POLICY>/
@@ -43,7 +52,7 @@ Three scripts have a narrow exception, and each one has to be **declared**; ever
 - `process_data.sh` / `train.sh` may be omitted only for an agreed **eval-only** submission: state it in the PR, notify the maintainers ([Contact](README.md#-contact)), and give a timeline for open-sourcing training.
 - `install.sh` may be omitted only when the environment comes entirely from an upstream project's own recipe. Say so under `Installation` in the policy README and give the full manual steps there or in `INSTALLATION.md`, as `policy/Dexora_1B` and `policy/X_WAM` do.
 
-### `model.py`
+#### `model.py`
 
 Define `class Model(ModelTemplate)` (`from XPolicyLab.model_template import ModelTemplate`):
 
@@ -100,12 +109,12 @@ The reason is that stored image bits come in **two byte formats**, and only thes
 
 No channel conversion belongs in conversion, training, or eval code; only `utils/process_data.py`, which owns the format distinction, may convert. Two exceptions: medium adapters — `COLOR_RGB2BGR` immediately before `cv2.VideoWriter.write(...)` and `COLOR_BGR2RGB` immediately after `cv2.VideoCapture.read()` — and a deliberate RGB→BGR conversion for a checkpoint trained on BGR data, which must be opt-in through a documented `deploy.yml` key that defaults to RGB (see `policy/Dexora_1B`'s `input_color_order`).
 
-### `deploy.yml`
+#### `deploy.yml`
 
-`policy_name` must equal the directory name — the server imports `XPolicyLab.policy.<policy_name>.model`, and the setup scripts derive the name from the directory. Keep `protocol: ws` (`legacy_tcp` is for unmigrated legacy adapters only). Per-run fields are overridden by the setup scripts; put stable defaults here. Reference (`policy/demo_policy/deploy.yml`):
+`policy_name` must equal the directory name — the server imports `XPolicyLab.policy.<policy_name>.model`, and the setup scripts derive the name from the directory. Keep `protocol: ws` (`legacy_tcp` is for unmigrated legacy adapters only). Per-run fields are overridden by the setup scripts; put stable defaults here. Legacy example:
 
 ```yaml
-policy_name: demo_policy
+policy_name: my_ws_policy
 protocol: ws
 host: localhost
 port: null
@@ -121,16 +130,16 @@ eval_batch: false
 
 All of these are required except `ckpt_name` and `gpu_id`, which the setup scripts supply per run. Keep a key even when a script already defaults it, and document model-specific extra keys in the policy README.
 
-### Scripts
+#### Scripts
 
-All adapters share the same entry-point conventions (argument meanings: README, [Common Workflow](README.md#-common-workflow)):
+Use the WebSocket launcher arguments described in [Common Workflow](README.md#-common-workflow).
 
 ```bash
 bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
   <policy_gpu_id> <env_gpu_id> <policy_env_or_uv_path> <eval_env_conda_env>
 ```
 
-`eval.sh` starts the policy server, waits for it, runs the environment client, and cleans up — keep it aligned with `policy/demo_policy/eval.sh`; document any extra arguments in the policy README. Checkpoints resolve to `checkpoints/<bench_name>-<ckpt_name>-<env_cfg_type>-<action_type>-<seed>/` unless the policy README documents another layout.
+`eval.sh` starts the policy server, waits for it, runs the environment client and cleans up. See [AHA_WAM/eval.sh](policy/AHA_WAM/eval.sh) for an example. Document any extra arguments in the policy README. Checkpoints resolve to `checkpoints/<bench_name>-<ckpt_name>-<env_cfg_type>-<action_type>-<seed>/` unless the policy README documents another layout.
 
 ### Policy README
 
@@ -154,7 +163,9 @@ installed (Python >= 3.10):
 python -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
-The tests include real loopback WebSocket debug episodes with `demo_policy` across
+Initialize the SDK and install the RPC dependencies as shown in [demo_policy](policy/demo_policy/README.md) to run [RoboSandbox integration tests](tests/test_sandbox_evaluation.py). These tests cover the local two-process launcher, model configuration and active slot IDs. They skip when the SDK checkout is missing.
+
+The [WebSocket regression tests](tests/test_debug_closed_loop.py) cover
 single/dual arms, joint/ee actions, plain/encoded RGB images, and single/batch
 evaluation. They create isolated synthetic benchmark metadata; no weights,
 simulator, Conda, or sibling `env_cfg/` are needed. These tests do not replace the
@@ -179,7 +190,7 @@ grep -rn 'cv2\.imencode' policy/<POLICY>/
 grep -rnE 'COLOR_BGR2RGB|COLOR_RGB2BGR|\.\.\., ::-1' policy/<POLICY>/
 ```
 
-**2. Debug closed loop** — no simulator needed; verifies imports, server startup, observation serialization, action keys and dimensions, and batch logic:
+**2. Debug closed loop.** For RoboSandbox, follow the [two-process demo](policy/demo_policy/README.md). Check the per-slot counts and `[MAIN] eval finished`. Use the following command for existing WebSocket adapters.
 
 ```bash
 cd policy/<POLICY>
@@ -193,18 +204,18 @@ The run must reach `[MAIN] eval finished` with no tracebacks. The debug client s
 
 ## Using a coding agent
 
-`xpolicylab-model-integration` builds an adapter (a prompt like `Integrate <POLICY_NAME> into XPolicyLab` is enough). `xpolicylab-adapter-check` audits one against this page before a PR (`Check policy/<POLICY_NAME>`). For an agent that supports none of these, paste this checklist:
+For RoboSandbox, use the [migration prompt](evaluation/MIGRATION.md#policy-migration-prompt) with the [policy-driven contract](#policy-driven-robosandbox-adapters). The following prompt applies to existing WebSocket adapters.
 
 ```text
 Integrate <POLICY_NAME> into XPolicyLab.
 
-Use policy/demo_policy as the reference.
+Use the existing WebSocket workflow. See policy/AHA_WAM for an example.
 1. Inspect the upstream model's inference API and dependencies.
 2. Create or update policy/<POLICY_NAME>/README.md with install, checkpoint, train, and eval commands.
 3. Implement install.sh and, if needed, process_data.sh and train.sh. Omitting any of the three requires a declared exception in the README.
 4. Implement model.py with Model.__init__, update_obs, get_action, reset, and batch methods. model.py never decodes.
 5. Offline conversion/training decodes XPolicyLab images only via decode_image_bit and writes them only via encode_image_bit. Stored bits come in two byte formats; only these functions tell them apart, and both give you RGB. Never swap channels yourself.
-6. Keep deploy.py aligned with policy/demo_policy/deploy.py.
+6. Keep the eval_one_episode and eval_one_episode_batch entry points in deploy.py.
 7. Put deployment defaults in deploy.yml, keeping the standard key set (protocol: ws, host, port, ...).
 8. Run EVAL_ENV_TYPE=debug eval.sh and fix shape/action-key/server errors.
 9. Summarize supported action_type, env_cfg_type, checkpoint layout, and remaining limitations.
@@ -230,9 +241,10 @@ GitHub pre-fills this from [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUE
 - [ ] install.sh (or upstream-native install, documented in the policy README)
 - [ ] model.py (+ __init__.py)
 - [ ] images: only decode_image_bit / encode_image_bit are supported (two byte formats → RGB), no channel swaps (see README)
-- [ ] deploy.yml (standard key set incl. protocol: ws / host / port, policy_name matches the directory)
-- [ ] deploy.py aligned with demo_policy (or divergence explained)
-- [ ] eval.sh + setup_eval_policy_server.sh + setup_eval_env_client.sh
+- [ ] deploy.yml matches the workflow and policy_name matches the directory
+- [ ] RoboSandbox uses one eval_one_episode(env_manager, policy_manager) loop in deploy.py and list-based update_obs and get_action
+- [ ] Existing WebSocket adapters retain their policy-server entry points
+- [ ] eval.sh and, for WebSocket, setup_eval_policy_server.sh + setup_eval_env_client.sh
 - [ ] process_data.sh / train.sh (or eval-only, declared above)
 - [ ] policy README with install / data / train / eval commands
 

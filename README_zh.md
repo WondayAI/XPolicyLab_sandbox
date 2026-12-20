@@ -116,6 +116,12 @@ XPolicyLab 把模型侧依赖与环境侧依赖拆开，两侧保留各自原生
 <p><em>XPolicyLab 基础设施。一个 adapter 服务 benchmark、仿真器与真机。</em></p>
 </div>
 
+**RoboSandbox 评测。** [demo_policy](policy/demo_policy/README.md) 在 [deploy.py](policy/demo_policy/deploy.py) 中完整定义评测循环，唯一入口为 `eval_one_episode(env_manager, policy_manager)`。评测端配置会话、按种子重置环境并负责每轮评分。策略的 `deploy.yml` 只保存模型设置。
+
+即使只有一个环境，策略也使用列表。策略通过 `get_obs(env_ids=env_ids)["observations"]` 读取观测，再调用 `policy_manager.update_obs(observations, env_ids)`。管理器为每条观测添加 `env_idx` 后调用 `Model.update_obs(obs_list)`。管理器和模型都用 `get_action(env_ids)` 按 ID 顺序为每个环境返回一段动作序列。评测循环通过 `take_action(actions, env_ids=env_ids)` 逐步执行。
+
+**现有策略服务。** 下图、适配器目录和模型接口说明现有策略使用的 WebSocket 流程。具体启动方式见各策略的 README。
+
 ```text
 Policy environment                         Evaluation / benchmark environment
 ------------------                         ----------------------------------
@@ -124,7 +130,7 @@ policy server                              environment client
 deploy.yml deployment config               benchmark task and observation API
 ```
 
-典型 adapter 包含：
+典型的 WebSocket 适配器采用以下目录结构。
 
 ```text
 policy/<POLICY>/
@@ -142,9 +148,9 @@ policy/<POLICY>/
 └── model.py                     # model adapter, served by the policy server
 ```
 
-`model.py` 实现面向模型的 API。`deploy.py` 把环境观测桥接到模型 server 调用。最小参考见 [policy/demo_policy](policy/demo_policy/README.md)。
+`model.py` 实现面向模型的 API。`deploy.py` 把环境观测桥接到模型服务调用。WebSocket 适配器示例见 [AHA_WAM](policy/AHA_WAM/README.md)。
 
-`model.py` 应定义如下形态的 `Model` 类：
+WebSocket 策略服务调用 `Model` 的以下方法。
 
 
 | 方法                                    | 契约                                                                   |
@@ -207,7 +213,20 @@ cd XPolicyLab
 pip install -e .
 ```
 
-开始模型侧开发不需要仿真器：自带下载脚本可拉取已准备好的 RoboDojo 数据 —— 多种仿真导出版本，以及 HDF5 `RoboDojo_real` 真机数据 —— 用于训练与离线调试。若把 `XPolicyLab/` 作为 RoboDojo 仓库内的子包使用，请改用 RoboDojo 自己的数据下载脚本。
+**在 CPU 上运行 [demo_policy](policy/demo_policy/README.md)。** 双进程调试使用 SDK 自带的模拟机器人和当前 Python 环境。需要 SDK 子模块的访问权限，无需数据集、checkpoint、外部 `env_cfg/` 文件或仿真器。
+
+```bash
+git submodule update --init third_party/robosandbox_api
+(
+  cd policy/demo_policy
+  bash install.sh
+  EVAL_ENV_TYPE=debug NUM_ENVS=3 bash eval.sh RoboDojo stack_bowls demo arx_x5 joint 0 0 0 current current
+)
+```
+
+检查输出中是否有三个环境各自的步数和 `[MAIN] eval finished`。模拟机器人的分数衡量已完成的步数。若要[跨轮复用同一个模型](policy/demo_policy/README.md#3-reuse-one-model-across-rounds)，可用 `EVAL_EPISODES` 指定每个环境的评测轮数。`EVAL_TIMEOUT_S` 限制每轮策略执行时间，默认 3600 秒。下面的数据下载步骤可选。
+
+自带下载脚本可拉取已准备好的 RoboDojo 数据，用于训练与离线调试。若把 `XPolicyLab/` 作为 RoboDojo 仓库内的子包使用，请改用 RoboDojo 自己的数据下载脚本。
 
 下载一个小的 Hugging Face demo 包，并把数据放在 `XPolicyLab/` 旁：
 
@@ -226,18 +245,7 @@ demo_env/
 
 同一脚本可拉取完整导出 —— `hdf5`、`lerobot_v3.0`、`lerobot_v2.1` 与 `real`（真机 HDF5）—— 各自进独立的 `../data/` 目录。两套 LeRobot 导出由[官方转换器](#官方-lerobot-转换)生成，你也可以按自己的任务子集或分辨率重新生成。
 
-运行 `eval.sh` 前，需准备已安装依赖的 Conda 环境，并将 benchmark 元数据（`<env_cfg_type>.yml`、`robot/_robot_info.json`、`sim/<sim>.yml`）放在 `../env_cfg/`。数据下载不包含这些元数据。下面的示例中，两个进程都使用 `base` 环境。
-
-有了这套布局，就可以在接入仿真 backed benchmark 之前，先测数据转换、模型加载、训练脚本与 debug 模式评测。
-
-```bash
-export EVAL_ENV_TYPE=debug
-cd policy/demo_policy
-bash install.sh
-bash eval.sh RoboDojo stack_bowls demo arx_x5 joint 0 0 0 base base
-```
-
-任意 adapter 的模板相同 —— 替换 `demo_policy` 与参数即可：
+**调试现有 WebSocket 适配器。** 准备已安装依赖的 Conda 环境，并将 benchmark 元数据（`<env_cfg_type>.yml`、`robot/_robot_info.json`、`sim/<sim>.yml`）放在 `../env_cfg/`。数据下载不包含这些元数据。在仓库根目录按策略 README 调整并运行以下命令。
 
 ```bash
 export EVAL_ENV_TYPE=debug
@@ -246,7 +254,7 @@ bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> \
   <seed> <policy_gpu_id> <env_gpu_id> <policy_env_or_uv_path> <eval_env_conda_env>
 ```
 
-做 RoboDojo 仿真时，把 `XPolicyLab/` 挂在仿真侧的 `env_cfg/`、`scripts/`、`src/eval_client/`、`task/` 目录旁。
+使用 RoboDojo 环境客户端时，把 `XPolicyLab/` 挂在仿真侧的 `env_cfg/`、`scripts/`、`src/eval_client/`、`task/` 目录旁。
 
 ## 🔄 通用工作流
 
@@ -303,7 +311,9 @@ bash eval.sh RoboDojo stack_bowls cotrain arx_x5 joint 0 0 0 aha_wam robodojo
 
 ## 🔌 部署流程
 
-评测时，策略 server 与环境 client 通过 websocket 通信。这种拆分让你可以把 Isaac Sim / 机器人驱动放在一台机器上，把沉重的 VLA 放在另一台。
+**RoboSandbox。** [demo_policy](policy/demo_policy/README.md) 通过 `eval.sh` 启动评测端和策略进程。最后两个参数可填 `current` 或 Conda 环境名。`EVAL_ENV_TYPE` 可选 `debug` 或 `sim`（默认）。示例文档也说明了如何加入已有评测回合。
+
+**现有 WebSocket 适配器。** 策略服务和环境客户端可跨机运行。以下命令及后端选项适用于这套流程。
 
 同机评测用 `eval.sh` 即可 —— 它会启动 server、跑 client，并在结束后清理。
 
@@ -338,7 +348,7 @@ bash setup_eval_env_client.sh \
 
 ## 📐 标准数据格式
 
-XPolicyLab 标准化 adapter、转换器与环境 client 之间传递的观测与轨迹字典。个别策略可将该标准格式再转成上游原生格式。
+以下格式适用于现有 WebSocket 客户端和离线轨迹。[demo_policy](policy/demo_policy/README.md) 使用 SDK 的嵌套字段。通过 `robosandbox_api.action_dim(model_cfg["action_spec"])` 获取完整动作维度。若要获取机械臂和手部维度，将机器人描述和会话规格传给 `get_robot_action_dim_info`。
 
 ### 图像解码只能走 `decode_image_bit`
 
@@ -527,7 +537,7 @@ python scripts/transform_lerobot_v21_format.py "<bench_name>.*.*" \
 
 欢迎社区策略 —— 开 PR 添加 `policy/<POLICY>/`。进入官方 [RoboDojo](https://robodojo-benchmark.com/LeaderBoard) 与 [RoboTwin](https://robotwin-platform.github.io/leaderboard) 排行榜同样**需要** PR，并附上可复现结果的 checkpoint。
 
-如何搭 adapter、提交必须包含什么、PR 前要跑哪些检查、以及 PR 模板，都在 [CONTRIBUTING.md](CONTRIBUTING.md)。从 [policy/demo_policy](policy/demo_policy/README.md) 开始，或运行 `bash scripts/create_policy.sh <POLICY_NAME>`。
+两套评测流程、提交检查和 PR 模板见 [CONTRIBUTING.md](CONTRIBUTING.md)。新建 RoboSandbox 适配器时，可运行 `bash scripts/create_policy.sh <POLICY_NAME>` 复制 [demo_policy](policy/demo_policy/README.md)，再把 `deploy.yml` 中的 `policy_name` 改为新目录名。
 
 ## 🤖 编程 Agent
 
@@ -536,7 +546,7 @@ python scripts/transform_lerobot_v21_format.py "<bench_name>.*.*" \
 - `xpolicylab-model-integration` —— 构建 adapter。一句 `Integrate <POLICY_NAME> into XPolicyLab` 即可。
 - `xpolicylab-adapter-check` —— PR 前审计（`Check policy/<POLICY_NAME>`）。
 
-不支持这些机制时要粘贴的清单在 [CONTRIBUTING.md](CONTRIBUTING.md#using-a-coding-agent)。
+请明确指定评测流程。WebSocket 检查清单见 [CONTRIBUTING.md](CONTRIBUTING.md#using-a-coding-agent)，RoboSandbox 流程见 [demo_policy](policy/demo_policy/README.md)。
 
 ## 📝 引用
 

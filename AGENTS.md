@@ -1,10 +1,9 @@
 # XPolicyLab Agent Guide
 
-XPolicyLab wraps each robot policy as a self-contained adapter under `policy/<POLICY>/`. The policy
-server imports it as `XPolicyLab.policy.<POLICY>.model`, so this checkout is always used as a
-package inside a parent workspace — never as the top-level project.
+XPolicyLab wraps each robot policy as a self-contained adapter under `policy/<POLICY>/`.
+Both evaluation paths import `XPolicyLab.policy.<POLICY>.model`.
 
-- Submission standard: [CONTRIBUTING.md](CONTRIBUTING.md). Reference adapter: `policy/demo_policy/`.
+- Submission standard: [CONTRIBUTING.md](CONTRIBUTING.md).
   Data formats: [README](README.md#-standard-data-formats).
 - Two skills carry the end-to-end workflows — `xpolicylab-model-integration` (build an adapter) and
   `xpolicylab-adapter-check` (audit one before a PR). They live in `.agents/skills/`, which
@@ -15,12 +14,24 @@ package inside a parent workspace — never as the top-level project.
 
 The rules below apply to every change in this repo. Their rationale is in CONTRIBUTING.md.
 
+## Identify the evaluation path first
+
+- [demo_policy](policy/demo_policy/README.md) uses `eval.sh` to start the examiner and policy runner.
+  Define the full RoboSandbox loop in [deploy.py](policy/demo_policy/deploy.py) with a single
+  `eval_one_episode(env_manager, policy_manager)` entry point. The examiner owns environment reset and scoring.
+- Use lists even for one slot. `policy_manager.update_obs(observations, env_ids)` adds `env_idx`
+  to each observation before calling `Model.update_obs(obs_list)`. The manager and model both use
+  `get_action(env_ids)` and return one action sequence per ID in order. Keep weights loaded across
+  rounds. Clear per-slot history on each model reset.
+- Existing WebSocket adapters use a policy server, an environment client and `eval_one_episode*`.
+  Apply the policy-server checks in the bundled skills to this workflow. Preserve an existing
+  adapter's evaluation path unless the user requests a migration.
+
 ## Images are RGB from end to end
 
-`decode_image_bit` and `decode_obs_images` return RGB, and the policy server hands `update_obs` /
-`update_obs_batch` RGB. Treat this as settled, and note that it holds for a reason no caller can
-reproduce: stored image bits come in **two byte formats**, and `decode_image_bit` reads a marker
-inside each buffer to tell them apart and swap only where a swap is owed.
+`decode_image_bit` and `decode_obs_images` return RGB. The model receives RGB arrays on both
+evaluation paths. Stored image bits come in **two byte formats**. `decode_image_bit` reads a marker
+inside each buffer to tell them apart and swap channels only when needed.
 
 - **legacy** — a JPEG written by handing an RGB array straight to `cv2.imencode`, which reads it as
   BGR. The bytes are channel-reversed against the JPEG standard, and `cv2.imdecode` reverses them
@@ -43,8 +54,8 @@ No channel conversion belongs in conversion, training, or eval code. Two excepti
 
 ## Decoding goes through the shared helpers
 
-`model.py` never decodes. The server decodes every observation it forwards, including for custom
-RPCs, so `obs["vision"][<camera>]["color"]` is already an array; adapters only reshape, cast, resize.
+`model.py` never decodes. The WebSocket policy server and the RoboSandbox RPC client with default
+decoding deliver `obs["vision"][<camera>]["color"]` as RGB arrays. Adapters can reshape, cast or resize.
 
 Offline code — conversion scripts and training dataloaders — decodes **only** with
 `decode_image_bit` from `XPolicyLab.utils.process_data`, and encodes **only** with its inverse
@@ -74,15 +85,18 @@ exist, so an adapter must never build that path itself.
 - **Checkpoints** resolve through `XPolicyLab.utils.checkpoint_resolver` — `resolve_checkpoint_root`,
   or `build_run_dir_name` / `candidate_checkpoint_roots` when an adapter adds its own naming layer —
   never by re-deriving `checkpoints/<bench_name>-<ckpt_name>-<env_cfg_type>-<action_type>-<seed>/`.
-- **Action dimensions** come from `get_robot_action_dim_info(env_cfg_type)` in
-  `XPolicyLab.utils.process_data`, never hard-coded and never through a private re-implementation.
+- **Action dimensions** come from `get_robot_action_dim_info` in `XPolicyLab.utils.process_data`.
+  For RoboSandbox, supply the robot description and session specs for arm and hand dimensions.
+  Use `robosandbox_api.action_dim(model_cfg["action_spec"])` for all controls, including mobile bases.
+  Pass `env_cfg_type` for existing WebSocket adapters and offline conversion.
+  Never hard-code dimensions or reimplement the lookup.
 
-A new robot must be registered in **both** robot-info files, or training and evaluation disagree
-about action dimensions:
+For training, offline conversion and WebSocket evaluation, register a new robot in **both** robot-info files.
+RoboSandbox policies read dimensions directly from the active session.
 
 | File | Read by | Keyed by |
 | --- | --- | --- |
-| `<parent>/env_cfg/robot/_robot_info.json` | `get_robot_action_dim_info()` and `get_action_dim()` in `XPolicyLab.utils.process_data` — runtime and offline conversion | robot name, from `config.robot` in `<parent>/env_cfg/<env_cfg_type>.yml` |
+| `<parent>/env_cfg/robot/_robot_info.json` | `get_robot_action_dim_info()` and `get_action_dim()` in `XPolicyLab.utils.process_data` for WebSocket evaluation and offline conversion | robot name, from `config.robot` in `<parent>/env_cfg/<env_cfg_type>.yml` |
 | `utils/robot/_robot_info.json` | `utils/get_action_dim.sh`, called by `train.sh` | `env_cfg_type` |
 
 The two entry points named `get_action_dim` do **not** read the same file. Runtime and conversion
@@ -92,6 +106,10 @@ alone, and works in a standalone checkout that has no outer `env_cfg/` tree.
 
 ## deploy.yml
 
-`policy_name` must equal the directory name. Keep the full key set from
-`policy/demo_policy/deploy.yml` — including `protocol: ws`, `host` and `port` — even where the
-scripts have a default; per-run fields are overridden at launch.
+`policy_name` must equal the directory name. Set it after copying an adapter.
+
+- **RoboSandbox** keeps only policy settings in [deploy.yml](policy/demo_policy/deploy.yml).
+  The session supplies benchmark, task, robot, action mode, slot count and specs. The examiner
+  can separately share reset seeds. Omit environment and WebSocket keys, including null placeholders.
+- **WebSocket** adapters keep the [existing key set](CONTRIBUTING.md#deployyml), including
+  `protocol: ws`, `host` and `port`. Setup scripts override per-run fields at launch.

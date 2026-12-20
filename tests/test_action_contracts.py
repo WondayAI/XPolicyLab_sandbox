@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from XPolicyLab.policy.demo_policy import deploy
+from XPolicyLab.policy.AHA_WAM import deploy
 from XPolicyLab.utils import action_chunks, process_data
 from XPolicyLab.utils.debug_env_client import TestEnv, validate_robot_state_dict
 from XPolicyLab.policy.AHA_WAM import debug_env_client as aha_debug
@@ -145,7 +145,7 @@ class ActionContractTests(unittest.TestCase):
                     )
         validate_robot_state_dict({"joint_state": [0] * 6, "ee_joint_state": [0]}, SINGLE)
 
-    def test_reference_loop_rejects_invalid_chunks_before_taking_any_step(self):
+    def test_websocket_loop_rejects_invalid_chunks_before_taking_any_step(self):
         action = {"arm_joint_state": np.zeros(6), "ee_joint_state": np.zeros(1)}
         for batch, chunks in (
             (False, []), (True, []), (True, [[], []]),

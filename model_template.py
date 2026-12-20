@@ -21,6 +21,11 @@ class ModelTemplate:
       `self.model` 可以是神经网络、规划器，或者任意策略对象。
     """
 
+    # RoboSandbox defaults to one slot. Set a positive limit, or None after
+    # verifying that each active robot has independent history and actions.
+    # 默认只支持单环境。确认各槽位状态独立后，可声明并行上限或用 None 表示无限制。
+    max_num_envs = 1
+
     RED = "\033[31m"
     RESET = "\033[0m"
 
@@ -39,55 +44,32 @@ class ModelTemplate:
     def _error_msg(self, msg: str) -> str:
         return f"{self.RED}[ERROR] {msg}{self.RESET}"
 
-    def update_obs(self, obs):
-        """
-        Update the current observation used by the model.
-        更新当前模型使用的观测。
+    def update_obs(self, obs_list):
+        """Update one observation per active slot, including for a single slot.
 
-        The policy server decodes camera colors before calling this, so
-        obs["vision"][<camera>]["color"] is always an image array.
-        策略服务端已完成图像解码，此处拿到的 color 一定是图像数组。
+        Each observation contains its original env_idx and decoded RGB images.
+        The optional extra_info.detailed_instruction provides the full task
+        and public scoring description alongside the current instruction.
 
-        Official task Description + public Scoring, when supplied, is the
-        string obs["extra_info"]["detailed_instruction"]. It is forwarded
-        unchanged, separately from the instance-specific obs["instruction"].
-        可选的详细任务描述与公开评分文本位于 extra_info.detailed_instruction，
-        原样传递；instruction 仍提供当前实例的目标。
+        单环境和多环境都传入列表。每条观测包含原始槽号 env_idx 和 RGB 图像。
+        可选的 extra_info.detailed_instruction 提供完整任务描述与公开评分说明。
         """
         raise NotImplementedError(
             self._error_msg("update_obs() must be implemented by the user.")
         )
 
-    def update_obs_batch(self, obs_list):
-        """
-        Update the current observation used by the model.
-        更新当前模型使用的观测。
+    def get_action(self, env_ids=None):
+        """Return chunks[i][step] for env_ids[i], preserving request order.
 
-        Same decoding guarantee as update_obs().
-        与 update_obs() 一样，图像已由服务端解码。
-        Each item preserves the same extra_info.detailed_instruction field.
-        每个观测均保留相同的 extra_info.detailed_instruction 字段。
-        """
-        raise NotImplementedError(
-            self._error_msg("update_obs_batch() must be implemented by the user.")
-        )
+        Defaults to all active/buffered slots when env_ids is None. All chunks
+        must have the same positive length. A single environment still returns
+        a list containing one action chunk.
 
-    def get_action(self):
-        """
-        Predict or generate an action from the current observation/state.
-        根据当前观测或内部状态预测/生成动作。
+        返回与 env_ids 同序的动作序列列表；env_ids 为 None 时默认全部槽位。
+        各槽的动作序列等长且非空，即使只请求一个环境，也需要保留外层列表。
         """
         raise NotImplementedError(
             self._error_msg("get_action() must be implemented by the user.")
-        )
-
-    def get_action_batch(self, env_idx_list=None):
-        """
-        Predict or generate an action from the current observation/state.
-        根据当前观测或内部状态预测/生成动作。
-        """
-        raise NotImplementedError(
-            self._error_msg("get_action_batch() must be implemented by the user.")
         )
 
     def reset(self):

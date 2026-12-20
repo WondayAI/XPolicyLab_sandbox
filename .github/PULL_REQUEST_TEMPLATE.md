@@ -10,9 +10,10 @@
 - [ ] install.sh (or upstream-native install, documented in the policy README)
 - [ ] model.py (+ __init__.py)
 - [ ] images: only decode_image_bit / encode_image_bit are supported (two byte formats → RGB), no channel swaps (see README)
-- [ ] deploy.yml (standard key set incl. protocol: ws / host / port, policy_name matches the directory)
-- [ ] deploy.py aligned with demo_policy (or divergence explained)
-- [ ] eval.sh + setup_eval_policy_server.sh + setup_eval_env_client.sh
+- [ ] deploy.yml matches the workflow and policy_name matches the directory
+- [ ] RoboSandbox uses one eval_one_episode(env_manager, policy_manager) loop in deploy.py and list-based update_obs and get_action
+- [ ] Existing WebSocket adapters retain their policy-server entry points
+- [ ] eval.sh and, for WebSocket, setup_eval_policy_server.sh + setup_eval_env_client.sh
 - [ ] process_data.sh / train.sh (or eval-only, declared above)
 - [ ] policy README with install / data / train / eval commands
 

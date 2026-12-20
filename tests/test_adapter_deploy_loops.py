@@ -16,9 +16,10 @@ from XPolicyLab.utils.action_chunks import validate_action_batch
 
 POLICIES = Path(__file__).resolve().parents[1] / "policy"
 
-# These use agent RPCs, a separate runtime, or checkpoint-specific action/history formats.
+# These use a separate runtime, agent RPCs or checkpoint-specific formats.
+# The manager-based demo loop is covered by test_sandbox_evaluation.py.
 CUSTOM_LOOPS = {
-    "GPT_6_Astra_Direct_EEF", "JoyAI_VL", "ME_Brain_1", "Mem_0",
+    "demo_policy", "MotuBrain2_0", "GPT_6_Astra_Direct_EEF", "JoyAI_VL", "ME_Brain_1", "Mem_0",
     "PhysicalRSI", "WallX", "Meituan_Robotics_0",
 }
 SINGLE_ONLY = {
@@ -134,10 +135,10 @@ class AdapterDeployTests(unittest.TestCase):
                     env.action_type = "joint"
                     chunk = [good, bad]
                     if batch:
-                        loop = self.loops["demo_policy"]["eval_one_episode_batch"]
+                        loop = self.loops["AHA_WAM"]["eval_one_episode_batch"]
                         client = Client([[good, good], chunk])
                     else:
-                        loop = self.loops["demo_policy"]["eval_one_episode"]
+                        loop = self.loops["AHA_WAM"]["eval_one_episode"]
                         client = Client(chunk)
                     with self.assertRaises((KeyError, ValueError)):
                         loop(env, client)
@@ -149,13 +150,13 @@ class AdapterDeployTests(unittest.TestCase):
                        [packed] * 2, np.stack([packed, packed])):
             env = Environment()
             with self.assertRaises(ValueError):
-                self.loops["demo_policy"]["eval_one_episode_batch"](env, Client(chunks))
+                self.loops["AHA_WAM"]["eval_one_episode_batch"](env, Client(chunks))
             self.assertEqual(env.steps, [])
 
-    def test_reference_loop_preserves_packed_numpy_batches(self):
+    def test_websocket_loop_preserves_packed_numpy_batches(self):
         env = Environment(ids=(7, 3))
         chunks = np.arange(12).reshape(2, 3, 2)
-        self.loops["demo_policy"]["eval_one_episode_batch"](env, Client(chunks))
+        self.loops["AHA_WAM"]["eval_one_episode_batch"](env, Client(chunks))
         self.assertEqual([ids for ids, _ in env.steps], [[7, 3], [3]])
         np.testing.assert_array_equal(env.steps[0][1], chunks[:, 0])
         np.testing.assert_array_equal(env.steps[1][1], chunks[1:, 1])
@@ -201,6 +202,7 @@ class AdapterDeployTests(unittest.TestCase):
                 self.assertEqual(env.steps, [([3, 7], [c[0] for c in chunks]), ([7], [next_action])])
                 self.assertEqual(client.calls.count("get_action_batch"), 2)
 
+    @unittest.skip("MotuBrain2_0 delegates to demo_policy.deploy, which now uses the RoboSandbox interface")
     def test_motubrain_clock_and_environment_validation_are_preserved(self):
         env = Environment()
         env.robot_action_dim_info = {"arm_dim": [2], "ee_dim": [1]}

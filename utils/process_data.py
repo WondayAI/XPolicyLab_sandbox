@@ -1,7 +1,11 @@
-import numpy as np
+from collections.abc import Mapping
 import os
+
 import cv2
+import numpy as np
+
 from XPolicyLab.utils.load_file import load_json, load_yaml
+
 
 def _validate_config(action_type: str, robot_action_dim_info: dict, source_type: str):
     """
@@ -10,8 +14,8 @@ def _validate_config(action_type: str, robot_action_dim_info: dict, source_type:
     Args:
         action_type: 'joint' or 'ee'.
         robot_action_dim_info: Dict with keys:
-            - 'arm_dim': list[int]
-            - 'ee_dim': list[int]
+            - 'arm_dim': list[int | None], with None allowed only for pose control
+            - 'ee_dim': list[int], using zero when a matching hand is absent
         source_type: 'obs' or 'dataset'.
 
     Returns:
@@ -50,8 +54,10 @@ def _validate_config(action_type: str, robot_action_dim_info: dict, source_type:
             f"Only single-arm or dual-arm robots are supported, got {len(arm_dims)} arms."
         )
 
-    if any(d <= 0 for d in arm_dims) or any(d <= 0 for d in ee_dims):
-        raise ValueError("All dimensions in 'arm_dim' and 'ee_dim' must be positive.")
+    if action_type == "joint" and None in arm_dims:
+        raise ValueError("Cannot pack joint targets without a declared joint dimension.")
+    if any(d is not None and d <= 0 for d in arm_dims) or any(d < 0 for d in ee_dims):
+        raise ValueError("Arm widths must be positive. An absent end effector has width zero.")
 
     # Cartesian poses are [x, y, z, qw, qx, qy, qz], independent of joint DOF.
     if action_type == "ee":
@@ -110,13 +116,14 @@ def _get_state_keys(action_type: str, num_arms: int, source_type: str):
 
 
 def get_robot_state_schema(action_type: str, robot_action_dim_info: dict, source_type: str = "obs"):
-    """Return required state fields and widths in packing order."""
+    """Return the legacy arm fields in packing order, omitting absent end effectors."""
     arm_dims, ee_dims, num_arms = _validate_config(action_type, robot_action_dim_info, source_type)
     arm_keys, ee_keys = _get_state_keys(action_type, num_arms, source_type)
     schema = {}
     for arm_key, ee_key, arm_dim, ee_dim in zip(arm_keys, ee_keys, arm_dims, ee_dims):
         schema[arm_key] = arm_dim
-        schema[ee_key] = ee_dim
+        if ee_dim:
+            schema[ee_key] = ee_dim
     return schema
 
 
@@ -152,6 +159,7 @@ def _ensure_valid_state_array(name: str, value, expected_last_dim: int) -> np.nd
 
     return arr
 
+
 def pack_robot_state(
     obs: dict,
     action_type: str,
@@ -173,38 +181,18 @@ def pack_robot_state(
 
     state_dict = normalize_robot_state_keys(obs[state_type], robot_action_dim_info, source_type)
 
-    arm_dims, ee_dims, num_arms = _validate_config(action_type, robot_action_dim_info, source_type)
-    arm_keys, ee_keys = _get_state_keys(action_type, num_arms, source_type)
-
+    schema = get_robot_state_schema(action_type, robot_action_dim_info, source_type)
     parts = []
-    expected_prefix_shape = None
-
-    for i, (arm_key, ee_key, arm_dim, ee_dim) in enumerate(
-        zip(arm_keys, ee_keys, arm_dims, ee_dims)
-    ):
-        if arm_key not in state_dict:
-            raise KeyError(f"Missing key '{arm_key}' in obs['state'] for arm {i}.")
-        if ee_key not in state_dict:
-            raise KeyError(f"Missing key '{ee_key}' in obs['state'] for arm {i}.")
-
-        arm_value = _ensure_valid_state_array(arm_key, state_dict[arm_key], arm_dim)
-        ee_value = _ensure_valid_state_array(ee_key, state_dict[ee_key], ee_dim)
-
-        if arm_value.shape[:-1] != ee_value.shape[:-1]:
-            raise ValueError(
-                f"'{arm_key}' and '{ee_key}' must share the same prefix shape, "
-                f"got {arm_value.shape[:-1]} and {ee_value.shape[:-1]}."
-            )
-
-        if expected_prefix_shape is None:
-            expected_prefix_shape = arm_value.shape[:-1]
-        elif arm_value.shape[:-1] != expected_prefix_shape:
+    for key, width in schema.items():
+        if key not in state_dict:
+            raise KeyError(f"Missing key '{key}' in obs[{state_type!r}].")
+        value = _ensure_valid_state_array(key, state_dict[key], width)
+        if parts and value.shape[:-1] != parts[0].shape[:-1]:
             raise ValueError(
                 "All state fields must share the same prefix shape. "
-                f"Expected {expected_prefix_shape}, got {arm_value.shape[:-1]} for '{arm_key}'."
+                f"Expected {parts[0].shape[:-1]}, got {value.shape[:-1]} for '{key}'."
             )
-
-        parts.append(np.concatenate([arm_value, ee_value], axis=-1))
+        parts.append(value)
 
     return np.concatenate(parts, axis=-1)
 
@@ -232,60 +220,111 @@ def unpack_robot_state(
         dual-arm:
             [arm_0, ee_0, arm_1, ee_1]
     """
-    arm_dims, ee_dims, num_arms = _validate_config(action_type, robot_action_dim_info, source_type)
-    arm_keys, ee_keys = _get_state_keys(action_type, num_arms, source_type)
-
+    schema = get_robot_state_schema(action_type, robot_action_dim_info, source_type)
     packed = np.asarray(packed_state)
-    expected_dim = sum(arm_dims) + sum(ee_dims)
+    expected_dim = sum(schema.values())
 
     if packed.shape[-1] != expected_dim:
         raise ValueError(
             f"packed_state last dim mismatch: expected {expected_dim}, got {packed.shape[-1]}."
         )
 
+    def unpack(values):
+        result = {}
+        offset = 0
+        for key, width in schema.items():
+            result[key] = values[..., offset : offset + width]
+            offset += width
+        return result
+
     if source_type == "obs":
         assert packed.ndim <= 2, (
             f"When source_type='obs', packed_state.ndim must be <= 2, got {packed.ndim}."
         )
+        if packed.ndim == 2:
+            return [unpack(row) for row in packed]
+    return unpack(packed)
 
-        def _unpack_single_action(single_action: np.ndarray) -> dict:
-            result = {}
-            offset = 0
 
-            for arm_key, ee_key, arm_dim, ee_dim in zip(
-                arm_keys, ee_keys, arm_dims, ee_dims
-            ):
-                result[arm_key] = single_action[offset : offset + arm_dim]
-                offset += arm_dim
+_ARM_PREFIXES = ("", "left_", "right_")
+_ARM_PARTS = {prefix + kind for prefix in _ARM_PREFIXES for kind in ("arm", "ee")}
 
-                result[ee_key] = single_action[offset : offset + ee_dim]
-                offset += ee_dim
 
-            return result
+def _joint_width(part, fields):
+    """Only an explicit joint_state vector describes a joint command or reading."""
+    if "joint_state" not in fields:
+        return None
+    field = fields["joint_state"]
+    shape = field.get("shape") if isinstance(field, Mapping) else None
+    if not (
+        isinstance(shape, (list, tuple)) and len(shape) == 1
+        and type(shape[0]) is int and shape[0] > 0
+    ):
+        raise ValueError(f"Expected a positive vector shape for {part}/joint_state")
+    return shape[0]
 
-        if packed.ndim == 1:
-            return _unpack_single_action(packed)
 
-        return [_unpack_single_action(single_action) for single_action in packed]
+def _arm_dimensions(parts, actions, states):
+    """Project Sandbox parts onto the arm-only layout used by older policies."""
+    if not all(isinstance(section, Mapping) for section in (parts, actions, states)):
+        raise ValueError("Expected mappings for robot parts, action_spec and state_spec")
+    names = set(parts) | set(actions) | set(states)
+    if not names:
+        raise ValueError("Missing robot parts and field specifications")
+    prefixes = [p for p in _ARM_PREFIXES if p + "arm" in names]
+    if "" in prefixes and len(prefixes) > 1:
+        raise ValueError("Cannot mix unsided and left/right arm names")
+    for prefix in _ARM_PREFIXES:
+        if prefixes and prefix + "ee" in names and prefix not in prefixes:
+            raise ValueError(f"No matching arm for {prefix}ee")
 
-    result = {}
-    offset = 0
+    def width(part, key):
+        declaration = parts.get(part, {})
+        commands = actions.get(part, {})
+        readings = states.get(part, {})
+        if not all(isinstance(section, Mapping) for section in (declaration, commands, readings)):
+            raise ValueError(f"Expected mappings for part {part!r}")
+        commanded = _joint_width(part, commands)
+        if key in declaration:
+            explicit = declaration[key]
+            if type(explicit) is not int or explicit < 1:
+                raise ValueError(f"{part}.{key} must be a positive integer")
+            if commanded is not None and commanded != explicit:
+                raise ValueError(f"{part}.{key} disagrees with action_spec/{part}/joint_state")
+            return explicit
+        size = commanded or _joint_width(part, readings)
+        pose_only = key == "joint_dim" and ("ee_pose" in commands or "tcp_pose" in commands)
+        if size is None and not pose_only:
+            raise ValueError(f"Missing robot description dimension {part}.{key}")
+        return size
 
-    for arm_key, ee_key, arm_dim, ee_dim in zip(arm_keys, ee_keys, arm_dims, ee_dims):
-        result[arm_key] = packed[..., offset : offset + arm_dim]
-        offset += arm_dim
+    return {
+        "arm_dim": [width(p + "arm", "joint_dim") for p in prefixes],
+        "ee_dim": [width(p + "ee", "control_dim") if p + "ee" in names else 0 for p in prefixes],
+    }
 
-        result[ee_key] = packed[..., offset : offset + ee_dim]
-        offset += ee_dim
 
-    return result
+def get_robot_action_dim_info(env_cfg_type, *, action_spec=None, state_spec=None):
+    """Read arm widths from a Sandbox description or a legacy offline env_cfg name.
 
-def get_robot_action_dim_info(env_cfg_type):
+    Supply the session's action_spec and state_spec to fill in missing widths.
+    An absent hand has width 0. A pose-only arm can have an unknown joint count
+    (None). Robots without arms have two empty lists. For complete nested actions
+    including legs, base, torso or head, use the SDK's action_dim(action_spec).
+    """
+    if isinstance(env_cfg_type, Mapping):
+        return _arm_dimensions(
+            env_cfg_type.get("parts", {}),
+            {} if action_spec is None else action_spec,
+            {} if state_spec is None else state_spec,
+        )
+
     env_cfg = load_yaml(os.path.join(os.path.dirname(__file__), "../../env_cfg", f"{env_cfg_type}.yml"))
     robot_name = env_cfg['config']['robot']
     robot_action_dim_info = load_json(os.path.join(os.path.dirname(__file__), "../../env_cfg/robot", "_robot_info.json"))[robot_name]
 
     return robot_action_dim_info
+
 
 def get_batch_size(env_cfg_type):
     env_cfg = load_yaml(os.path.join(os.path.dirname(__file__), "../../env_cfg", f"{env_cfg_type}.yml"))
@@ -294,9 +333,17 @@ def get_batch_size(env_cfg_type):
 
     return sim_info['scene']['num_envs']
 
-def get_action_dim(env_cfg_type, action_type="joint"):
-    """Return the packed action width for the selected robot and action space."""
+
+def get_action_dim(env_cfg_type, action_type="joint", *, action_spec=None):
+    """Return the declared Sandbox action width or the legacy packed arm width."""
+    if action_spec is not None:
+        from robosandbox_api import action_dim, check_action_spec
+
+        check_action_spec(action_spec)
+        return action_dim(action_spec)
     robot_action_dim_info = get_robot_action_dim_info(env_cfg_type)
+    if isinstance(env_cfg_type, Mapping) and set(env_cfg_type.get("parts", {})) - _ARM_PARTS:
+        raise ValueError("Pass action_spec to include controls beyond the arms and hands")
     return sum(get_robot_state_schema(action_type, robot_action_dim_info).values())
 
 # Two image bit stream formats exist in XPolicyLab data, and both decode to RGB.

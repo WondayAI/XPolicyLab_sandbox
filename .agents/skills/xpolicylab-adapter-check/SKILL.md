@@ -5,16 +5,26 @@ description: Audit a policy/<POLICY>/ adapter for XPolicyLab standard compliance
 
 # XPolicyLab Adapter Check
 
-Audit `policy/<POLICY>/` against the submission standard and report pass/fail per item with concrete fixes. The full standard lives in `CONTRIBUTING.md` at the repo root — read it before auditing; the list below is the executable summary. `policy/demo_policy/` is the reference implementation.
+Audit `policy/<POLICY>/` against the submission standard and report pass/fail per item with concrete fixes. Read `CONTRIBUTING.md` at the repo root before auditing. Choose the reference that matches the evaluation path.
 
 This is a **read-only audit**: report the fixes, do not apply them unless the user asks. If the user did not name a policy, list the adapters that changed on the current branch and ask which to audit.
 
-## Checks
+## Identify the evaluation path
+
+For `demo_policy` and adapters using `XPolicyLab.evaluation`, apply the [RoboSandbox contract](../../../CONTRIBUTING.md#policy-driven-robosandbox-adapters). Check the following in place of the WebSocket-specific requirements below. Keep the shared checks for RGB, offline data, checkpoints, script arguments and documentation.
+
+- Verify `deploy.yml` contains the correct `policy_name` and model settings only. Check the robot description and session specs for arm and hand widths. Use the SDK's `action_dim(action_spec)` for total width.
+- Run at least two rounds in one process with `EVAL_EPISODES=2`. Check that model weights are reused, per-slot state is cleared and the policy receives the current round's authorized seeds.
+- Verify [deploy.py](../../../policy/demo_policy/deploy.py) defines the entire loop under one entry point, `eval_one_episode(env_manager, policy_manager)`. The policy calls the environment. The examiner owns environment reset and scoring. Check that `eval.sh` starts both processes.
+- Check that `policy_manager.update_obs(observations, env_ids)` adds `env_idx` to each item for `Model.update_obs(obs_list)`. Both manager and model use `get_action(env_ids)` and return one action sequence per requested ID in order. Lists are required even for one slot. Verify `reset()` and `max_num_envs`. Single-slot policies must reject larger batches.
+- Check the [CPU examples](../../../policy/demo_policy/README.md#evaluation), including `DEBUG_OBS_ENCODED=1`, and run the target adapter's own tests. Verify the correct slot IDs and nested actions when an environment finishes early. Use the [migration checklist](../../../evaluation/MIGRATION.md#verification-checklist) for coverage.
+
+## Existing WebSocket adapter checks
 
 Run commands from the repo root unless noted.
 
 1. **Files** — required: `README.md`, `__init__.py`, `eval.sh`, `setup_eval_policy_server.sh`, `setup_eval_env_client.sh`, `deploy.yml`, `deploy.py`, `model.py`. Three more are required but have a declared exception: `process_data.sh` / `train.sh` may be absent for a declared eval-only submission, and `install.sh` may be absent when the environment comes entirely from an upstream recipe and the policy README's `Installation` section carries the manual steps (`policy/Dexora_1B`, `policy/X_WAM`). An undeclared absence is a fail.
-2. **deploy.yml** — `policy_name` equals the directory name (the server imports `XPolicyLab.policy.<policy_name>.model`). Ten keys are required and present in every adapter today: `policy_name`, `protocol` (`ws`), `host`, `port`, `bench_name`, `task_name`, `env_cfg_type`, `seed`, `action_type`, `eval_batch`. Keep a key even when a script defaults it — check the whole list, not just `protocol`. `ckpt_name` and `gpu_id` are optional (supplied per run), and model-specific extra keys are fine but must be documented in the policy README.
+2. **deploy.yml** — Check that `policy_name` matches the directory and the WebSocket config includes `protocol` (`ws`), `host`, `port`, `bench_name`, `task_name`, `env_cfg_type`, `seed`, `action_type` and `eval_batch`. `ckpt_name` and `gpu_id` can be supplied per run. Document model-specific keys in the policy README.
 3. **model.py** — `class Model(ModelTemplate)` implementing `__init__(model_cfg)`, `update_obs`, `update_obs_batch`, `get_action`, `get_action_batch(env_idx_list=None)`, `reset`. `AGENTS.md` at the repo root states the image, path, and dimension rules and why they hold; what to flag when auditing:
    - **Dimensions** — a hard-coded action dim, or a private re-implementation of the lookup instead of `get_robot_action_dim_info(env_cfg_type)`. Flag a direct `_robot_info.json` open in `policy/*/model.py` unless it is a documented fallback with a configurable root, as in `policy/AHA_WAM`. Flag a supported robot that is registered in only one of the two robot-info files. Flag runtime code that shells out to `utils/get_action_dim.sh`; do not flag the training path for it.
    - **`sys.path` root** — must be the parent of the checkout: `parents[2]` of the policy directory (`Path(__file__).resolve().parent`), which is `parents[3]` of the file itself. Judge each index by its base: from the policy directory, `parents[1]` or `parents[3]` is a bug; from the file, `parents[3]` is correct and `parents[2]` is the checkout itself.
@@ -27,7 +37,7 @@ Run commands from the repo root unless noted.
    - image bits that get stored or published without going through `encode_image_bit`
    - vendor conversion entry points that XPolicyLab data actually flows through (e.g. `policy/Pi_05/openpi/scripts/process_data.py`)
    Skip a vendored file only when XPolicyLab data genuinely never flows through it — never a whole vendor directory wholesale. A `cv2.imencode` whose output is decoded again inside the same process (a compression simulator, a test client) is fine; one whose output is written to disk or sent to another system is not.
-5. **Scripts** — `eval.sh` consumes the 10 standard args (`bench_name task_name ckpt_name env_cfg_type action_type seed policy_gpu_id env_gpu_id policy_env_or_uv_path eval_env_conda_env`) and stays aligned with `policy/demo_policy/eval.sh`; extra args must be documented in the policy README.
+5. **Scripts** — `eval.sh` consumes the 10 standard args (`bench_name task_name ckpt_name env_cfg_type action_type seed policy_gpu_id env_gpu_id policy_env_or_uv_path eval_env_conda_env`). See `policy/AHA_WAM/eval.sh` for a WebSocket example. Document extra arguments in the policy README.
 6. **Static checks**:
 
    ```bash
@@ -72,7 +82,7 @@ Run commands from the repo root unless noted.
 ## Report format
 
 - One line per check: ✅ pass / ❌ fail / ⚠️ not run, with a short reason.
-- For each ❌: name the file and the exact change, pointing to `policy/demo_policy` where useful.
+- For each ❌, name the file and the exact change. Refer to `policy/demo_policy` for RoboSandbox or `policy/AHA_WAM` for WebSocket.
 - End with a verdict: **ready for PR** or **needs fixes** (list blocking items first).
 - Then offer to apply the fixes.
 

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -14,13 +14,28 @@ dependencies = [
     "websockets>=14.0",
     "msgpack>=1.0.8",
     "msgpack-numpy>=0.4.8",
+    "pillow>=10.0",
     "pydantic>=2.5",
 ]
 
 [tool.setuptools]
-py-modules = ["XPolicyLab"]
+# The checkout itself is the XPolicyLab package. Keep the SDK and the other
+# policies out of wheels, and retain the legacy server's top-level imports.
+package-dir = { XPolicyLab = "." }
+packages = [
+    "XPolicyLab",
+    "XPolicyLab.evaluation",
+    "XPolicyLab.policy",
+    "XPolicyLab.policy.demo_policy",
+    "XPolicyLab.utils",
+    "client_server",
+    "client_server.tcp",
+    "client_server.ws",
+    "client_server.ws.protocol",
+    "utils",
+]
+include-package-data = false
 
-[tool.setuptools.packages.find]
-where = ["."]
-include = ["client_server*", "utils*"]
-exclude = ["policy*", "build*", "scripts*", "__pycache__*", "tests*"]
+[tool.setuptools.package-data]
+"XPolicyLab.policy.demo_policy" = ["deploy.yml"]
+"XPolicyLab.utils" = ["robot/_robot_info.json"]

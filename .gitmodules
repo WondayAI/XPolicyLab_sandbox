@@ -1,0 +1,4 @@
+[submodule "third_party/robosandbox_api"]
+	path = third_party/robosandbox_api
+	url = git@github.com:WondayAI/RoboSandbox_API_private.git
+	branch = v2

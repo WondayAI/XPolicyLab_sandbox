@@ -1,11 +1,11 @@
-"""Real WebSocket demo-policy loops, using explicit synthetic benchmark metadata.
+"""Real WebSocket loops with a lightweight zero-action policy fixture.
 
 Run from the checkout with:
     python -m unittest discover -s tests -p 'test_debug_closed_loop.py' -v
 
 No weights, simulator, Conda, or production env_cfg are needed. Only metadata
-location and test image sizes are substituted; the server, codec, synchronous
-client, demo Model, deployment loops, and action validator are real. This does
+location and test image sizes are substituted. The server, codec, synchronous
+client, AHA_WAM deployment loops and action validator are real. This does
 not exercise the Conda-based eval.sh launchers or establish model task success.
 """
 from __future__ import annotations
@@ -18,6 +18,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -29,7 +30,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from client_server.ws.model_server import PolicyServer, PolicyServerConfig
-from XPolicyLab.policy.demo_policy.model import Model
 from XPolicyLab.utils import debug_env_client, process_data
 
 
@@ -71,7 +71,7 @@ class DebugClosedLoopTests(unittest.IsolatedAsyncioTestCase):
 
     async def _run_loop(self, robot, action_type, encoded, batch):
         cfg = {
-            "policy_name": "demo_policy", "env_cfg_type": robot,
+            "policy_name": "AHA_WAM", "env_cfg_type": robot,
             "action_type": action_type, "protocol": "ws",
             "evaluation_id": f"test-{uuid4().hex}", "trial_id": "debug-trial",
             "action_case_id": None, "repeat_index": None,
@@ -81,17 +81,13 @@ class DebugClosedLoopTests(unittest.IsolatedAsyncioTestCase):
         }
         output = io.StringIO()
         with redirect_stdout(output):
-            model = Model(cfg)
-            model.reset = Mock(wraps=model.reset)
+            dims = process_data.get_robot_action_dim_info(robot)
+            schema = process_data.get_robot_state_schema(action_type, dims)
             observations_seen = []
-            original_update = model.update_obs
-            original_batch_update = model.update_obs_batch
 
             def check_observation(obs):
-                packed = process_data.pack_robot_state(
-                    obs, action_type, model.robot_action_dim_info
-                )
-                self.assertEqual(packed.shape, (model.action_dim,))
+                packed = process_data.pack_robot_state(obs, action_type, dims)
+                self.assertEqual(packed.shape, (sum(schema.values()),))
                 for camera in obs["vision"].values():
                     color = camera["color"]
                     self.assertIsInstance(color, np.ndarray)
@@ -104,19 +100,23 @@ class DebugClosedLoopTests(unittest.IsolatedAsyncioTestCase):
                     )
                 observations_seen.append(obs["env_idx"])
 
-            def update(obs):
-                check_observation(obs)
-                return original_update(obs)
-
             def update_batch(observations):
                 for obs in observations:
                     check_observation(obs)
-                return original_batch_update(observations)
 
-            # Observe what the real server hands the real model; retain the
-            # model's own implementation, including generated action chunks.
-            model.update_obs = update
-            model.update_obs_batch = update_batch
+            def zero_chunk():
+                action = {key: np.zeros(width, dtype=np.float32) for key, width in schema.items()}
+                for key, value in action.items():
+                    if key.endswith("ee_pose"):
+                        value[3] = 1.0
+                return [action, action]
+
+            # Keep the old WebSocket wire contract independent of the Sandbox demo.
+            model = SimpleNamespace(
+                reset=Mock(return_value=None), update_obs=check_observation,
+                update_obs_batch=update_batch, get_action=zero_chunk,
+                get_action_batch=lambda ids: [zero_chunk() for _ in ids],
+            )
             server = PolicyServer(model, PolicyServerConfig(host="127.0.0.1", port=0))
             await server.start()
             cfg["policy_server_url"] = server.url
