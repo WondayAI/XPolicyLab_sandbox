@@ -57,8 +57,8 @@ class Model(ModelTemplate):
         for part, fields in action.items():
             if "joint_state" not in fields:
                 continue
-            target = spec.get(part, {}).get("joint_state", {})
-            names = (self.state_spec.get(part) or {}).get("joint_state", {}).get("names")
+            target = (spec.get(part) or {}).get("joint_state") or {}
+            names = ((self.state_spec.get(part) or {}).get("joint_state") or {}).get("names")
             if (target.get("mode", "absolute") == "absolute" and names and target.get("names")
                     and list(names) != list(target["names"])):
                 raise ValueError(f"Inconsistent state and action joint order for {part}")
