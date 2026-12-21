@@ -3,10 +3,12 @@
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 import threading
 import unittest
+from unittest.mock import patch
 
 from XPolicyLab.evaluation import worker
 
@@ -25,6 +27,15 @@ sys.exit(int(sys.argv[1]))
 
 
 class EvalWorkerTests(unittest.TestCase):
+    def test_exit_does_not_depend_on_socket_half_close(self):
+        # Reproduce a lost EOF wakeup on a socket that stays open after SHUT_WR.
+        command = [sys.executable, "-B", "-c", _REUSABLE, "0"]
+        for rounds in (3, None):
+            with self.subTest(rounds=rounds), patch.object(socket.socket, "shutdown", lambda *_: None):
+                with worker.policy_worker(command, rounds, 2) as run:
+                    for index in range(1, 4):
+                        run({"round": index}, index)
+
     def test_variable_number_of_rounds_waits_for_model_close(self):
         for code in (0, 7):
             with self.subTest(code=code):

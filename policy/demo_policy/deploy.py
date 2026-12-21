@@ -25,8 +25,11 @@ def _update_obs(env_manager, policy_manager):
     env_ids = env_manager.active_env_ids
     if not env_ids:
         raise RuntimeError("Unfinished episode has no active slots")
-    obs_list = env_manager.get_obs(env_ids=env_ids)["observations"]
-    policy_manager.update_obs(obs_list, env_ids=env_ids)
+    frame = env_manager.get_obs(env_ids=env_ids)
+    counts = env_manager.step_counts
+    if frame["step_counts"] != [counts[i] for i in env_ids] or any(frame["dones"]):
+        raise RuntimeError("Observation does not match the active control step")
+    policy_manager.update_obs(frame["observations"], env_ids=env_ids)
     return env_ids
 
 

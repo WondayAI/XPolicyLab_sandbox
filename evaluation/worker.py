@@ -9,7 +9,10 @@ import socket
 import subprocess
 import threading
 from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from time import monotonic, sleep
+
+_worker_env: ContextVar[dict[str, str] | None] = ContextVar("_worker_env", default=None)
 
 
 class _Stop:
@@ -101,6 +104,9 @@ def policy_worker(command, episodes, timeout_s, *, stop=None, group_file=None):
         multi = episodes is None or episodes > 1
         env = os.environ.copy()
         env.pop("XPL_CONTROL_FD", None)
+        env.pop("XPL_EXPECTED_MODEL", None)
+        if extra := _worker_env.get():
+            env.update(extra)
         if multi:
             env["XPL_CONTROL_FD"] = str(child.fileno())
         process = subprocess.Popen(
@@ -120,8 +126,9 @@ def policy_worker(command, episodes, timeout_s, *, stop=None, group_file=None):
                     closed = True
 
         def finish(deadline):
-            # EOF also releases a single-shot runner waiting on json.load.
-            host.shutdown(socket.SHUT_WR)
+            # All replies have been read. A half-close can leave the runner
+            # asleep in recv() on macOS while we wait for it to exit.
+            host.close()
             code = process.wait(timeout=max(0, deadline - monotonic()))
             terminate()  # A successful leader can also leave GPU workers behind.
             if code:
@@ -146,7 +153,12 @@ def policy_worker(command, episodes, timeout_s, *, stop=None, group_file=None):
             deadline = monotonic() + timeout_s
             host.settimeout(timeout_s)
             try:
-                host.sendall((json.dumps(payload) + "\n").encode())
+                try:
+                    host.sendall((json.dumps(payload) + "\n").encode())
+                except (BrokenPipeError, ConnectionResetError) as exc:
+                    if not multi and round_number == episodes:
+                        finish(deadline)
+                    raise RuntimeError(f"Policy exited before completing round {round_number}") from exc
                 if multi:
                     ack = receive_ack(deadline)
                     if ack == b"R" and episodes is None:
@@ -158,9 +170,9 @@ def policy_worker(command, episodes, timeout_s, *, stop=None, group_file=None):
                 return True
             except (TimeoutError, subprocess.TimeoutExpired) as exc:
                 terminate()  # Reap before the examiner attempts any further RPCs.
-                raise TimeoutError(
-                    f"Policy exceeded {timeout_s:g}s in round {round_number}"
-                ) from exc
+                exiting = multi and isinstance(exc, subprocess.TimeoutExpired)
+                phase = "during shutdown" if exiting else f"in round {round_number}"
+                raise TimeoutError(f"Policy exceeded {timeout_s:g}s {phase}") from exc
             except BaseException:
                 terminate()
                 raise

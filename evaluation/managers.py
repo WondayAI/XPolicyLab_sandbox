@@ -20,6 +20,23 @@ def _same_spec(left, right):
     return np.array_equal(left, right)
 
 
+def shared_label(specs, field):
+    """Resolve an optional label from slots which actually declare it."""
+    value = None
+    for spec in specs:
+        label = spec.get(field)
+        if label is None:
+            continue
+        if not isinstance(label, str) or not label.strip() or (value is not None and label != value):
+            raise ValueError(f"Expected a shared environment-provided {field}")
+        value = label
+    return value
+
+
+def _seed_metadata(seeds):
+    return {"seed": seeds[0], "seeds": list(seeds)} if seeds else {}
+
+
 class EnvManager:
     """Expose the active session link without reset or scoring privileges."""
 
@@ -33,18 +50,21 @@ class EnvManager:
             raise ValueError("Expected one reset seed per slot")
         if not self.task_specs or len(self.task_specs) != self.num_envs:
             raise ValueError("Expected one task spec per slot")
-        first = self.task_specs[0]
-        fields = ("bench_name", "task_name", "env_cfg_type")
-        for field in fields:
-            if not first.get(field) or any(s.get(field) != first[field] for s in self.task_specs):
-                raise ValueError(f"Expected a shared environment-provided {field}")
-        self.bench_name = first["bench_name"]
-        self.task_name = first["task_name"]
-        self.env_cfg_type = first["env_cfg_type"]
-        self.action_spec = first["metadata"]["action_spec"]
-        for spec in self.task_specs[1:]:
+        active = list(link.active_env_ids)
+        self._schema_slot = active[0] if active else 0
+        self.task_name = shared_label(self.task_specs, "task_name")
+        if any(spec.get("task_name") is None for spec in self.task_specs):
+            raise ValueError("Expected an environment-provided task_name")
+        self.bench_name = shared_label(self.task_specs, "bench_name")
+        self.env_cfg_type = shared_label(self.task_specs, "env_cfg_type")
+        first = self.task_specs[self._schema_slot]["metadata"]
+        self.action_spec = first["action_spec"]
+        # The SDK filters visible cameras per reset frame. Inactive slots can
+        # have no images at all, and never take part in this episode's inference.
+        for slot in active[1:]:
+            metadata = self.task_specs[slot]["metadata"]
             for key in ("robot_spec", "action_spec", "state_spec", "camera_spec"):
-                if not _same_spec(spec["metadata"].get(key), first["metadata"].get(key)):
+                if not _same_spec(metadata.get(key), first.get(key)):
                     raise ValueError(f"Standard evaluation requires a shared {key}")
 
     @property
@@ -84,20 +104,18 @@ class EnvManager:
         return self._link.cancel_chunk(env_ids=env_ids)
 
     def model_metadata(self):
-        metadata = self.task_specs[0]["metadata"]
-        result = {
+        metadata = self.task_specs[self._schema_slot]["metadata"]
+        return {
             "bench_name": self.bench_name,
             "task_name": self.task_name,
             "env_cfg_type": self.env_cfg_type,
             "num_envs": self.num_envs,
-            "robot_description": self.get_robot_description(),
+            "robot_description": self.get_robot_description(self._schema_slot),
             "action_spec": deepcopy(self.action_spec),
             "state_spec": deepcopy(metadata.get("state_spec", {})),
             "camera_spec": deepcopy(metadata.get("camera_spec", {})),
+            **_seed_metadata(self.seeds),
         }
-        if self.seeds:
-            result.update(seed=self.seeds[0], seeds=list(self.seeds))
-        return result
 
 
 class PolicyManager:
@@ -131,11 +149,13 @@ class PolicyManager:
         for key, expected in self._session_metadata.items():
             if not _same_spec(expected, metadata[key]):
                 raise ValueError(f"Cannot reuse the loaded policy after a change to {key}")
+        self.bind_seeds(env_manager.seeds)
+
+    def bind_seeds(self, seeds):
         # A restricted grant must never inherit the last trusted reset's seeds.
         for key in ("seed", "seeds"):
             self.model_cfg.pop(key, None)
-            if key in metadata:
-                self.model_cfg[key] = metadata[key]
+        self.model_cfg.update(_seed_metadata(seeds))
 
     def reset(self):
         self.model.reset()

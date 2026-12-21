@@ -111,8 +111,16 @@ class SandboxPackagingTests(unittest.TestCase):
                 self.env["XPL_CALLER_PYTHON"] = str(python)
                 expected = ["2", "-m", "XPolicyLab.evaluation.runner", "--policy", "demo_policy"]
                 if checkpoint not in ("", "null"):
-                    expected += ["--checkpoint", checkpoint]
+                    expected += ["--checkpoint=" + checkpoint]
                 self.assertEqual(self.command(*command).splitlines(), expected)
+
+    @unittest.skipUnless((SDK / "src/robosandbox_api/__init__.py").is_file(), "SDK checkout required")
+    def test_launcher_accepts_checkpoint_starting_with_dash(self):
+        self.env.update(PYTHONPATH=os.pathsep.join((str(ROOT.parent), str(SDK / "src"))),
+                        EVAL_ENV_TYPE="debug", EVAL_MAX_STEPS="1", EVAL_TIMEOUT_S="10")
+        output = self.command("bash", ROOT / "policy/demo_policy/eval.sh", "MockRobot", "align_blocks",
+                              "-latest", "arx_x5", "7", "0", "0", "current", "current")
+        self.assertIn("[MAIN] eval finished", output)
 
     def test_demo_stubs_use_checkpoint_name_and_robot(self):
         for script in ("process_data.sh", "train.sh"):

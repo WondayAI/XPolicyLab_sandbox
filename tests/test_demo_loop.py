@@ -66,6 +66,32 @@ class DemoLoopTests(unittest.TestCase):
         self.assertEqual(self.policy.get_action(), [])
         self.assertEqual(self.policy.model.action_dim, 14)
 
+    def test_hold_rejects_conflicting_joint_order_before_motion(self):
+        cfg = self.env.model_metadata()
+        joint = cfg["action_spec"]["left_arm"]["joint_state"]
+        joint["names"] = list(reversed(joint["names"]))
+        model = Model(cfg)
+        model.update_obs([dict(self.frames[0], env_idx=0)])
+        with self.assertRaisesRegex(ValueError, "joint order"):
+            model.get_action([0])
+        self.assertEqual(self.env.step_counts, [0, 0])
+
+    def test_hold_allows_unused_joint_order_conflict_when_using_ee_pose(self):
+        cfg = self.env.model_metadata()
+        for arm in ("left_arm", "right_arm"):
+            joint = cfg["action_spec"][arm]["joint_state"]
+            joint["names"] = list(reversed(joint["names"]))
+        model = Model(cfg)
+        obs = dict(self.frames[0], env_idx=0)
+        obs["state"] = {
+            part: {k: v for k, v in fields.items() if not (part in ("left_arm", "right_arm") and k == "joint_state")}
+            for part, fields in obs["state"].items()
+        }
+        model.update_obs([obs])
+        action = model.get_action([0])[0][0]
+        self.assertEqual(list(action["left_arm"]), ["ee_pose"])
+        self.assertEqual(list(action["right_arm"]), ["ee_pose"])
+
     def test_malformed_chunks_never_advance_the_environment(self):
         a = hold_action(self.frames[0], self.env.action_spec)
         for chunks in (None, [], [[a]], [[], []], [[a], [a, a]], [[a, a], [a]], [[a], a]):

@@ -49,5 +49,5 @@ if [[ "${EVAL_ENV_TYPE:-sim}" == sim && "$2" == RoboDojo && "${EVAL_NUM:-native}
 fi
 if [[ -n "${EVAL_TIMEOUT_S:-}" ]]; then options+=(--timeout-s "$EVAL_TIMEOUT_S"); fi
 candidate=(bash "$script_dir/run_eval.sh" --candidate "$9" "$7" --policy "$1")
-if [[ -n "$4" && "$4" != null ]]; then candidate+=(--checkpoint "$4"); fi
+if [[ -n "$4" && "$4" != null ]]; then candidate+=("--checkpoint=$4"); fi
 exec "$eval_python" -m XPolicyLab.evaluation.examiner "${options[@]}" --command "${candidate[@]}"

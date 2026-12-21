@@ -17,6 +17,7 @@ class Model(ModelTemplate):
         self.env_cfg_type = model_cfg["env_cfg_type"]
         self.batch_size = model_cfg["num_envs"]
         self.action_spec = model_cfg["action_spec"]
+        self.state_spec = model_cfg.get("state_spec") or {}
         self.action_horizon = model_cfg.get("action_horizon", 2)
         if type(self.action_horizon) is not int or self.action_horizon < 1:
             raise ValueError("action_horizon must be a positive integer")
@@ -50,7 +51,18 @@ class Model(ModelTemplate):
                 if not all("ee_pose" in spec[arm] for arm in arms):
                     raise ValueError("RoboTwin requires a common target field for both arms")
                 spec = {**spec, **{arm: {"ee_pose": spec[arm]["ee_pose"]} for arm in arms}}
-        return hold_action(observation, spec)
+        action = hold_action(observation, spec)
+        # A pose hold copies readings by position. Reject mismatches only on
+        # absolute joint targets that are actually used.
+        for part, fields in action.items():
+            if "joint_state" not in fields:
+                continue
+            target = spec.get(part, {}).get("joint_state", {})
+            names = (self.state_spec.get(part) or {}).get("joint_state", {}).get("names")
+            if (target.get("mode", "absolute") == "absolute" and names and target.get("names")
+                    and list(names) != list(target["names"])):
+                raise ValueError(f"Inconsistent state and action joint order for {part}")
+        return action
 
     def get_action(self, env_ids=None):
         """Return one action chunk per requested ID, defaulting to all buffered IDs."""

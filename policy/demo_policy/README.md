@@ -117,8 +117,10 @@ Check that the tests run. Discovery reports a skip when the SDK checkout is abse
 | --- | --- |
 | [`deploy.yml`](deploy.yml) | Only `policy_name`, `ckpt_name` and `action_horizon` are accepted by the demo. A checkpoint passed via `eval.sh` overrides `ckpt_name`. An empty string or `null` preserves the YAML default. |
 | [Examiner](../../evaluation/examiner.py) | Requests the benchmark, task and robot. Optional `NUM_ENVS` and `EVAL_MAX_STEPS` override provider defaults. The examiner checks the advertised slot limit and validates the requested configuration. For RoboTwin the task YAML selects the physical robot. |
-| [`EnvManager`](../../evaluation/managers.py) | Reads the effective `num_envs`, `bench_name`, `task_name`, `env_cfg_type` and specs from the session. `get_robot_description()` supplies arm joint counts and gripper control widths for `get_robot_action_dim_info`. |
-| Trusted local launch | The examiner shares the reported seeds separately. `model_cfg["seeds"]` contains the list and `model_cfg["seed"]` its first value. A restricted SDK credential alone supplies neither key. |
+| [`EnvManager`](../../evaluation/managers.py) | Each slot must match the requested task. Declared benchmark and robot labels must agree. Missing `bench_name` and `env_cfg_type` default to `None`. The first active slot supplies the model's robot description and schemas. All active slots must share those schemas. |
+| Trusted local launch | When the provider reports seeds, `model_cfg["seeds"]` contains the list and `model_cfg["seed"]` its first value. An unseeded round and a restricted SDK credential alone supply neither key. |
+
+The examiner publishes the final JSON after the policy, session and RPC server shut down successfully. It records the model selectors, checkout revisions or package versions, requested and actual parallelism, session limits and per-trial step limits and counts. A missing accepted seed appears as `null`. For generic providers, slots already done at reset appear in `inactive_slots` and contribute no score. An active slot must finish its full evaluation budget.
 
 ### Implement a policy
 

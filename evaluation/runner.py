@@ -7,13 +7,23 @@ import json
 import os
 import socket
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from importlib import import_module
 from pathlib import Path
 
 import yaml
 
-from .managers import EnvManager, PolicyManager
+from .managers import EnvManager, PolicyManager, _seed_metadata
+
+
+def policy_parser(*, metadata_only=False):
+    """Use the same flag names and abbreviation rules in both processes."""
+    parser = argparse.ArgumentParser(
+        description=__doc__, add_help=not metadata_only, exit_on_error=not metadata_only,
+    )
+    parser.add_argument("--policy", required=not metadata_only)
+    parser.add_argument("--checkpoint")
+    return parser
 
 
 def load_config(path, policy_name, checkpoint=None):
@@ -40,15 +50,21 @@ class PolicyRunner:
 
     def run(self, link, *, seeds=None):
         env = EnvManager(link, seeds=seeds)
+        if env.is_done:
+            if self.policy is not None:
+                # Empty slots can lack cameras. Clear history without binding a
+                # model schema to frames that will never be used for inference.
+                self.policy.bind_seeds(env.seeds)
+                self.policy.reset()
+            return env.step_counts
         if self.policy is None:
             self.policy = PolicyManager(self.model_class, self.config, env)
         else:
             self.policy.bind_episode(env)
         model = self.policy.model
-        case = {"task_name": env.task_name, "bench_name": env.bench_name}
-        if env.seeds:
-            case.update(seed=env.seeds[0], seeds=list(env.seeds))
-        model.prepare_case(case)
+        model.prepare_case({
+            "task_name": env.task_name, "bench_name": env.bench_name, **_seed_metadata(env.seeds)
+        })
         self.evaluate(env, self.policy)
         model.on_trial_end({})
         return env.step_counts
@@ -61,21 +77,15 @@ class PolicyRunner:
 
 def run_episode(link, policy_name, *, ckpt_name=None, seeds=None):
     """One-shot entry point for callers that already have a session link."""
-    runner = PolicyRunner(policy_name, ckpt_name)
-    try:
+    with closing(PolicyRunner(policy_name, ckpt_name)) as runner:
         return runner.run(link, seeds=seeds)
-    finally:
-        runner.close()
 
 
 def main():
     from robosandbox_api import ErrorCode, SandboxError
     from robosandbox_api.access import SessionAuth, link_session
 
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--policy", required=True)
-    parser.add_argument("--checkpoint")
-    args = parser.parse_args()
+    args = policy_parser().parse_args()
     with ExitStack() as stack:
         # External examiners can still supply one SessionAuth JSON object on
         # stdin. The local multi-round launcher uses a private duplex channel
@@ -92,6 +102,9 @@ def main():
 
         runner = PolicyRunner(args.policy, args.checkpoint)
         stack.callback(runner.close)
+        expected = os.environ.pop("XPL_EXPECTED_MODEL", None)
+        if expected is not None and json.loads(expected) != [args.policy, runner.config.get("ckpt_name")]:
+            raise ValueError("Policy or checkpoint differs between examiner and runner")
         for data in requests:
             seeds = data.pop("seeds", None)
             try:

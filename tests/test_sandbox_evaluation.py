@@ -354,7 +354,9 @@ class SandboxEvaluationTests(unittest.TestCase):
                                num_envs=2, max_steps=3, seed=7, episodes=2, timeout_s=20, command=["unused"])
         rpc = Mock()
         rpc.capabilities.return_value = {"max_slots": 10}
-        rpc.create_session.return_value = {"task_specs": [{"env_cfg_type": "arx_x5"}] * 2, "num_envs": 2}
+        spec = {"env_cfg_type": args.robot, "task_name": args.task, "bench_name": args.benchmark}
+        rpc.create_session.return_value = {"task_specs": [spec] * 2, "num_envs": 2}
+        rpc.close_session.return_value = {"ok": True}
         rpc.reset.return_value = {"seeds": [7, 7], "max_steps_per_env": [3, 3]}
         rpc.finish.return_value = {"scores": [0.5, 1.0], "goal_success": [False, True],
                                    "dones": [True, True], "step_counts": [3, 3], "summary": {}}
@@ -385,7 +387,8 @@ class SandboxEvaluationTests(unittest.TestCase):
              patch("XPolicyLab.evaluation.examiner.issue_token", return_value=grant), \
              patch("XPolicyLab.evaluation.examiner.revoke_token"), \
              patch.object(env, "reset", wraps=env.reset) as reset, \
-             patch.object(env, "_build_task_spec", return_value=env._build_task_spec("align_blocks", "arx_x5")):
+             patch.object(env, "_build_task_spec", return_value={
+                 **env._build_task_spec("align_blocks", "arx_x5"), "bench_name": args.benchmark}):
             examine("unused", "unused", args)
             self.assertEqual([c.kwargs for c in reset.call_args_list], [{"seeds": [800000]}, {"seeds": [800001]}])
 
@@ -397,7 +400,7 @@ class SandboxEvaluationTests(unittest.TestCase):
                 self.assertEqual(session["task_specs"][0]["env_cfg_type"], robot)
 
     def test_examiner_rejects_incomplete_or_malformed_finish(self):
-        args = SimpleNamespace(mode="debug", benchmark="RoboDojo", task="align_blocks", robot="arx_x5",
+        args = SimpleNamespace(mode="debug", benchmark="MockRobot", task="align_blocks", robot="arx_x5",
                                num_envs=2, max_steps=3, seed=7, episodes=1, timeout_s=10, command=["unused"])
         grant = SessionAuth("unused", "unused", "grant", 9999999999)
         valid = {"dones": [True, True], "goal_success": [True, True],
@@ -426,6 +429,8 @@ class SandboxEvaluationTests(unittest.TestCase):
         unstable = SandboxError(ErrorCode.RESET_FAILED, "unstable", details={"unstable_envs": [0, 1]})
         with DemoSourceRobotEnv() as env, \
              patch.object(env, "reset", side_effect=[unstable, missing]) as reset, \
+             patch.object(env, "_build_task_spec", return_value={
+                 **env._build_task_spec(args.task, args.robot), "bench_name": args.benchmark}), \
              patch.object(examiner, "connect_rpc", return_value=nullcontext(env)), \
              patch.object(examiner, "policy_worker", return_value=nullcontext(Mock())), \
              patch.object(examiner, "issue_token") as issue:
@@ -496,7 +501,9 @@ class SandboxEvaluationTests(unittest.TestCase):
                                num_envs=1, max_steps=3, seed=0, episodes=2, timeout_s=10, command=["unused"])
         rpc, run = Mock(), Mock()
         rpc.capabilities.return_value = {"max_slots": 1}
-        rpc.create_session.return_value = {"num_envs": 1, "task_specs": [{"env_cfg_type": "arx_x5"}]}
+        spec = {"env_cfg_type": args.robot, "task_name": args.task, "bench_name": args.benchmark}
+        rpc.create_session.return_value = {"num_envs": 1, "task_specs": [spec]}
+        rpc.close_session.return_value = {"ok": True}
         rpc.reset.side_effect = [{"seeds": [i], "max_steps_per_env": [3]} for i in (100002, 100006)]
         rpc.finish.return_value = {"dones": [True], "goal_success": [True],
                                    "scores": [1.0], "step_counts": [3]}
