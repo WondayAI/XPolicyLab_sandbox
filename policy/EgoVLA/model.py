@@ -15,7 +15,7 @@ XPL_ROOT = Path(__file__).resolve().parents[2]
 if str(XPL_ROOT) not in sys.path:
     sys.path.insert(0, str(XPL_ROOT))
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 from XPolicyLab.utils.process_data import get_batch_size, get_robot_action_dim_info
 
@@ -28,7 +28,7 @@ def _truthy(value: Any) -> bool:
     return bool(value)
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     """Stateful batched policy backed by the 54-D SparkArena decoder."""
 
     def __init__(self, model_cfg: Mapping[str, Any]):

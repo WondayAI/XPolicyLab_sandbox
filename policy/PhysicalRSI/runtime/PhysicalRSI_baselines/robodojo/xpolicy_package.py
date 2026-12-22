@@ -12,7 +12,7 @@ def install(checkout, *, native_client=False):
         if not (checkout / "src/eval_client/main.py").is_file():
             raise ValueError("Expected a RoboDojo simulator workspace")
         checkout = checkout / "XPolicyLab"
-    elif not (checkout / "model_template.py").is_file():
+    elif not (checkout / "policy_template.py").is_file():
         raise ValueError("Expected an XPolicyLab checkout")
     destination = checkout / "policy/PhysicalRSI"
     source = files("PhysicalRSI_baselines.robodojo.xpolicylab_policy")

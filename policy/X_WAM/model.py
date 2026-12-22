@@ -1,6 +1,6 @@
 """XPolicyLab adapter for the X-WAM policy.
 
-Bridges the XPolicyLab eval protocol (``ModelTemplate``) to the batched X-WAM
+Bridges the XPolicyLab eval protocol (``ModelPolicy``) to the batched X-WAM
 inference wrapper in ``X-WAM/evaluation/deploy_policy.py``.
 
 Data flow per inference:
@@ -24,7 +24,7 @@ from typing import Any
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
 POLICY_DIR = Path(__file__).resolve().parent
@@ -145,7 +145,7 @@ def _reframe_quat_train_to_env(quat_wxyz: np.ndarray) -> np.ndarray:
     return _rotm_to_quat_wxyz(_quat_wxyz_to_rotm(quat_wxyz) @ _REFRAME_P_INV)
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         self.action_type = self.model_cfg.get("action_type") or "ee"

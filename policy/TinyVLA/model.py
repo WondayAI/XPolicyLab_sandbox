@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 import torch
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.process_data import (
     get_robot_action_dim_info,
     pack_robot_state,
@@ -21,7 +21,7 @@ if str(TINYVLA_DIR) not in sys.path:
 from eval_real_franka import llava_pythia_act_policy
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         self.action_type = model_cfg["action_type"]
         self.camera_keys = list(model_cfg["camera_keys"])

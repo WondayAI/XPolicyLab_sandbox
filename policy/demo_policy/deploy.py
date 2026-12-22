@@ -1,4 +1,5 @@
-from XPolicyLab.evaluation import EnvManager, PolicyManager
+from XPolicyLab.evaluation import EnvManager
+from XPolicyLab.policy_template import ModelPolicy
 
 
 def _validate_chunks(chunks, env_ids, env_manager):
@@ -33,7 +34,8 @@ def _update_obs(env_manager, policy_manager):
     return env_ids
 
 
-def eval_one_episode(env_manager: EnvManager, policy_manager: PolicyManager):
+def eval_one_episode(env_manager: EnvManager, policy_manager: ModelPolicy):
+    policy_manager.prepare_case(env_manager.case_metadata())
     policy_manager.reset()
 
     while not env_manager.is_done:
@@ -56,3 +58,5 @@ def eval_one_episode(env_manager: EnvManager, policy_manager: PolicyManager):
             env_ids = _update_obs(env_manager, policy_manager)
             if any(idx not in by_id for idx in env_ids):
                 raise RuntimeError("A new slot joined during an action chunk")
+
+    policy_manager.on_trial_end({})

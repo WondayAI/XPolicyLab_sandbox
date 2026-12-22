@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 import torch
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.process_data import (
     get_robot_action_dim_info,
     pack_robot_state,
@@ -114,7 +114,7 @@ def _standardize_rgb(image, width: int, height: int) -> np.ndarray:
     return image
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     ACTION_TYPE = "joint"
     TASK_CONFIG_NAME = "real/g0plus_xpolicylab_finetune"
 

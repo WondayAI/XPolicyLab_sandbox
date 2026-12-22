@@ -184,8 +184,8 @@ class EvaluationContractTests(unittest.TestCase):
             env.reset()
             with link_session(env=env) as link:
                 self.assertEqual(runner.run(link), [5])
-                self.assertIsNone(runner.policy.model_cfg["bench_name"])
-                self.assertIsNone(runner.policy.model_cfg["env_cfg_type"])
+                self.assertIsNone(runner.manager.model_cfg["bench_name"])
+                self.assertIsNone(runner.manager.model_cfg["env_cfg_type"])
         report = self.launch(ReachTargetEnv(), task="reach_target", robot="slider", slots=1)
         self.assertIsNone(report["env_cfg_type"])
         self.assertEqual((report["eval_time"], report["mean_score"]), (2, 0.0))
@@ -263,13 +263,13 @@ class EvaluationContractTests(unittest.TestCase):
                     counts = runner.run(link, seeds=[10, 11] if number == 1 else None)
                     self.assertEqual(counts, [0 if i in inactive else 2 for i in range(2)])
                     if number == 0:
-                        self.assertIsNone(runner.policy)
+                        self.assertIsNone(runner.manager)
                     elif len(inactive) == 2:
-                        self.assertNotIn("seeds", runner.policy.model_cfg)
-                        self.assertNotIn("seed", runner.policy.model_cfg)
-                        self.assertFalse(runner.policy.model.obs_buffer)
+                        self.assertNotIn("seeds", runner.manager.model_cfg)
+                        self.assertNotIn("seed", runner.manager.model_cfg)
+                        self.assertFalse(runner.manager.policy.obs_buffer)
                     else:
-                        self.assertTrue(runner.policy.model_cfg["camera_spec"])
+                        self.assertTrue(runner.manager.model_cfg["camera_spec"])
                 env.finish()
 
     def test_active_slot_disagreement_still_fails(self):

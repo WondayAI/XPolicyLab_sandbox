@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Any
 import numpy as np
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 from XPolicyLab.utils.process_data import (
     get_robot_action_dim_info, pack_robot_state, unpack_robot_state,
@@ -40,7 +40,7 @@ def _get_instruction(obs: dict, fallback: str) -> str:
     return text if text else fallback
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         model_cfg = dict(model_cfg)
         if _is_none_like(model_cfg.get("ckpt_name")):

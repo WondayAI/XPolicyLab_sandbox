@@ -1,0 +1,3 @@
+policy_name: demo_agent
+ckpt_name: gpt-4.1-mini
+max_agent_steps: 32

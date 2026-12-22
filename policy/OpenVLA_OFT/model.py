@@ -23,7 +23,7 @@ from .openvla_oft.experiments.robot.openvla_utils import (
     get_vla_action,
 )
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import build_run_dir_name, candidate_checkpoint_roots
 from XPolicyLab.utils.process_data import (
     get_robot_action_dim_info,
@@ -376,7 +376,7 @@ def encode_obs(observation, action_type, robot_action_dim_info, default_prompt):
         "instruction": prompt,
     }
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         self._finetune_dir = _resolve_finetune_dir(model_cfg)
         self._dataset_stats_path = _resolve_dataset_stats_path(self._finetune_dir)

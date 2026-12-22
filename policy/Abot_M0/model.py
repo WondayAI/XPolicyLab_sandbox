@@ -21,7 +21,7 @@ if str(_ABOT_ROOT) not in sys.path:
 from ABot.model.framework.base_framework import baseframework
 from deployment.model_server.tools.image_tools import to_pil_preserve
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import candidate_checkpoint_roots
 from XPolicyLab.utils.process_data import (
     get_robot_action_dim_info,
@@ -268,7 +268,7 @@ def _checkpoint_run_dir(checkpoint_path: Path) -> Path:
     return checkpoint_path.parent
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg: dict[str, Any]):
         self.model_cfg = dict(model_cfg)
         self.task_name = self.model_cfg.get("task_name", "default_task")

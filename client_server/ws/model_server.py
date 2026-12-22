@@ -515,7 +515,7 @@ class PolicyServer:
         method = getattr(self.model, "reset", None)
         if not callable(method):
             raise WsError(ErrorCode.RESET_FAILED, "model.reset is not callable")
-        # reset() takes no arguments (see ModelTemplate.reset). The legacy TCP
+        # reset() takes no arguments (see ModelPolicy.reset). The legacy TCP
         # server appeared to support reset(obs) only because it dispatched every
         # command through one generic `method(obs) if obs is not None` line; no
         # caller ever sent one. A policy that needs a first observation should

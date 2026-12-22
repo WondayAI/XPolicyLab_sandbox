@@ -5,7 +5,7 @@ XPolicyLab's observation/action interface and RoboDojo's episode loop.
 
 ## Policy interface
 
-`model.py` inherits the retained bridge and XPolicyLab's `ModelTemplate`. The shared
+`model.py` inherits the retained bridge and XPolicyLab's `ModelPolicy`. The shared
 policy server decodes camera images to RGB arrays before calling `update_obs`.
 The setup script adds the policy directory and RoboDojo workspace to the import path.
 

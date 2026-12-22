@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 import torch
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
@@ -81,7 +81,7 @@ def load_backend(checkpoint_dir, model_cfg):
     return model, normalizer
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         super().__init__()
         self.model_cfg = dict(model_cfg)

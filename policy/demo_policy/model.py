@@ -1,10 +1,10 @@
 """Reference policy that holds every active robot's current pose."""
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     # Use 1 for a policy that only supports a single environment.
     max_num_envs = None
     deployment_keys = frozenset({"policy_name", "ckpt_name", "action_horizon"})
@@ -34,9 +34,13 @@ class Model(ModelTemplate):
         self.obs_buffer.clear()
         self.action_dim = self._default_action_dim
 
-    def update_obs(self, obs_list):
+    def close(self):
+        self.obs_buffer.clear()
+
+    def update_obs(self, obs_list, env_ids=None):
         """Keep the latest frame for each active slot, keyed by its original ID."""
-        self.obs_buffer = {obs["env_idx"]: obs for obs in obs_list}
+        ids = range(len(obs_list)) if env_ids is None else env_ids
+        self.obs_buffer = dict(zip(ids, obs_list, strict=True))
 
     def _hold(self, observation):
         from robosandbox_api import hold_action

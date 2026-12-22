@@ -23,7 +23,7 @@ for _path in (str(_REPO_ROOT), str(_INTERNVLA_SRC)):
 os.environ.setdefault("COSMOS_PATH", str((_CHECKPOINTS_DIR / "shared" / "Cosmos-Tokenizer-CI8x8").resolve()))
 os.environ.setdefault("QWEN3_2B_PATH", str((_CHECKPOINTS_DIR / "shared" / "Qwen3-VL-2B-Instruct").resolve()))
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 from XPolicyLab.utils.process_data import (
     get_robot_action_dim_info,
@@ -213,7 +213,7 @@ def resolve_ckpt_dir(ckpt_path):
         return ckpt.resolve()
     return Path(snapshot_download(repo_id=str(ckpt_path)))
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         self.task_name = self.model_cfg.get("task_name", "default_task")

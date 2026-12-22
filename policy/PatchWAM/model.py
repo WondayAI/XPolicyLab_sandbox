@@ -8,7 +8,7 @@ from typing import Any
 
 import numpy as np
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 from XPolicyLab.utils.process_data import (
     get_robot_action_dim_info,
@@ -46,7 +46,7 @@ def _rgb(image: Any) -> np.ndarray:
     return np.ascontiguousarray(np.clip(array, 0, 255).astype(np.uint8))
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         self.action_type = self.model_cfg.get("action_type") or "joint"

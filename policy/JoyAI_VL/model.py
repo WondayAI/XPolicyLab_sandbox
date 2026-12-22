@@ -10,9 +10,9 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from XPolicyLab.model_template import ModelTemplate  # noqa: E402
+from XPolicyLab.policy_template import ModelPolicy  # noqa: E402
 from roboshell.server.bridge import Model as _BridgeModel  # noqa: E402
 
 
-class Model(_BridgeModel, ModelTemplate):
+class Model(_BridgeModel, ModelPolicy):
     """Bridge executor with the XPolicyLab template hooks (prepare_case, on_trial_end) inherited."""

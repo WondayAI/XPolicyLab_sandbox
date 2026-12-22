@@ -9,7 +9,7 @@ from typing import Any
 
 import numpy as np
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 
 POLICY_DIR = Path(__file__).resolve().parent
@@ -44,7 +44,7 @@ def resolve_milestone(root: Path, ckpt_step: Any = None) -> Path:
         raise FileNotFoundError(f"no finished milestone under {milestones}")
     return done[-1]
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         super().__init__()
         self.model_cfg = dict(model_cfg)

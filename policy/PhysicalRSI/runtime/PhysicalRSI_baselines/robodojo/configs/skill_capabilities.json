@@ -2134,7 +2134,7 @@
         "source": {
           "root": "policy-runtime",
           "path": "skills/pi05_backend.py",
-          "sha256": "991e13178c1527e04c7eb1e89e8524b59172eefe30b037bc654f8e59e3919bc0"
+          "sha256": "17b357901f7c2a039c751b5db271001b3b3ad733f7d528193c24240eb1faf08a"
         },
         "weight_identity": "Use the explicit checkpoint configuration and manifest; this draft does not merge or conceal weights."
       },
@@ -2174,7 +2174,7 @@
           "evidence": {
             "root": "policy-runtime",
             "path": "skills/pi05_backend.py",
-            "sha256": "991e13178c1527e04c7eb1e89e8524b59172eefe30b037bc654f8e59e3919bc0"
+            "sha256": "17b357901f7c2a039c751b5db271001b3b3ad733f7d528193c24240eb1faf08a"
           }
         }
       ],

@@ -1,7 +1,7 @@
 # XPolicyLab Agent Guide
 
 XPolicyLab wraps each robot policy as a self-contained adapter under `policy/<POLICY>/`.
-Both evaluation paths import `XPolicyLab.policy.<POLICY>.model`.
+RoboSandbox loads `Policy` from the adapter package. The WebSocket server imports `XPolicyLab.policy.<POLICY>.model`.
 
 - Submission standard: [CONTRIBUTING.md](CONTRIBUTING.md).
   Data formats: [README](README.md#-standard-data-formats).
@@ -19,10 +19,9 @@ The rules below apply to every change in this repo. Their rationale is in CONTRI
 - [demo_policy](policy/demo_policy/README.md) uses `eval.sh` to start the examiner and policy runner.
   Define the full RoboSandbox loop in [deploy.py](policy/demo_policy/deploy.py) with a single
   `eval_one_episode(env_manager, policy_manager)` entry point. The examiner owns environment reset and scoring.
-- Use lists even for one slot. `policy_manager.update_obs(observations, env_ids)` adds `env_idx`
-  to each observation before calling `Model.update_obs(obs_list)`. The manager and model both use
-  `get_action(env_ids)` and return one action sequence per ID in order. Keep weights loaded across
-  rounds. Clear per-slot history on each model reset.
+- For [ModelPolicy](policy_template.py), use lists even for one slot. `update_obs(observations, env_ids)`
+  receives the original slot IDs. `get_action(env_ids)` returns one action sequence per ID in order.
+  Keep weights loaded across rounds. Clear per-slot history on each model reset.
 - Existing WebSocket adapters use a policy server, an environment client and `eval_one_episode*`.
   Apply the policy-server checks in the bundled skills to this workflow. Preserve an existing
   adapter's evaluation path unless the user requests a migration.

@@ -3,13 +3,13 @@
 from pathlib import Path
 
 from mopa.integrations.xpolicylab import ModelAdapter
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 from XPolicyLab.utils.process_data import get_robot_action_dim_info
 from mopa.data import mobile
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         if model_cfg.get("action_type") != "joint":
             raise ValueError("MoPA supports action_type=joint only")

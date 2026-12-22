@@ -13,7 +13,7 @@ import numpy as np
 import yaml
 from PIL import Image as PILImage
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils import process_data as _xpl_process_data
 from XPolicyLab.utils.process_data import pack_robot_state, unpack_robot_state
 
@@ -440,7 +440,7 @@ def _extract_head_camera_pose(
     )
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         self.action_type = self.model_cfg.get("action_type", "joint")
@@ -2032,7 +2032,7 @@ class Model(ModelTemplate):
         """Orderly shutdown: drain the in-flight prefetch, stop the pool,
         close the websocket.
 
-        ``ModelTemplate`` has no close hook, so the bench never calls this;
+        The WebSocket server does not call this hook automatically. External
         scripts that build several ``Model`` instances in one process (e.g.
         sequential checkpoint evals) should, or each instance keeps its RTC
         thread pool and websocket open until interpreter exit. The model is

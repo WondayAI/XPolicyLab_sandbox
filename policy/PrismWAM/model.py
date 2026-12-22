@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import (
     DEFAULT_EXPLICIT_KEYS,
     resolve_checkpoint_root,
@@ -11,7 +11,7 @@ from XPolicyLab.utils.checkpoint_resolver import (
 from prismwam.integrations.xpolicylab import PrismWAMAdapter
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         super().__init__()
         args = dict(model_cfg)

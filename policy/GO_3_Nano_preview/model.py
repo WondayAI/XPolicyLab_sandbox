@@ -9,7 +9,7 @@ import sys
 import cv2
 import numpy as np
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.process_data import get_robot_action_dim_info
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 
@@ -18,7 +18,7 @@ sys.path.insert(0, str(POLICY_ROOT))
 sys.path.insert(0, str(POLICY_ROOT / 'go3_nano_preview'))
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         if model_cfg['action_type'] != 'joint':
             raise ValueError('The released Robotwin checkpoint supports joint actions only')

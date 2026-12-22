@@ -4,12 +4,12 @@
 
 ## Architecture & Contract
 
-The [examiner](examiner.py) creates a RoboSandbox session and launches one [runner](runner.py). Each round resets the environment and issues a short-lived grant; the runner initializes the model once per session, calls `prepare_case` per round, runs `deploy.eval_one_episode(env_manager, policy_manager)`, and calls `on_trial_end`. Keep model weights in `__init__` and clear per-slot state in `reset()`.
+The [examiner](examiner.py) creates a RoboSandbox session and launches one [runner](runner.py). Each round resets the environment and issues a short-lived grant; the runner initializes the package’s `Policy` once per session and passes it to `deploy.eval_one_episode` each round. The model demo calls `prepare_case` before reset and `on_trial_end` after a successful round. Keep model weights in `__init__` and clear per-slot state in `reset()`.
 
 | Boundary | Contract |
 | --- | --- |
 | [`EnvManager`](managers.py) | Wraps `SessionLink`: exposes `num_envs`, `task_specs`, `active_env_ids`, `step_counts`, `is_done`, `get_robot_description(slot=0)`, `get_doc()`, `get_obs(env_ids=None)`, `take_action(actions, env_ids=None)`, `take_action_chunk(action_chunks, env_ids=None)`, and `cancel_chunk(env_ids=None)`. Only the examiner resets or scores. |
-| [`PolicyManager`](managers.py) | Calls `reset()`, `update_obs(obs_list, env_ids=None)` (adds `env_idx` to each observation before calling `Model.update_obs(obs_list)`), and `get_action(env_ids=None)` (returns `chunks[i][step]` for `env_ids[i]`). No `*_batch` methods. |
+| [`ModelPolicy`](../policy_template.py) | `update_obs(obs_list, env_ids=None)` receives observations in slot order. `get_action(env_ids=None)` returns `chunks[i][step]` for `env_ids[i]`. |
 | [`deploy.py`](../policy/demo_policy/deploy.py) | Single entry point `eval_one_episode(env_manager, policy_manager)` calling `policy_manager.reset()` and stepping active `env_ids` through each predicted chunk. Works identically for 1 or N slots. |
 | [SDK actions](../third_party/robosandbox_api/docs/base-env-api.md#take_action) | All per-slot calls default `env_ids=None` to all slots. When passing `env_ids`, `observations[i]` and `actions[i]` correspond to `env_ids[i]`, while `take_action` results stay in session order. |
 
@@ -35,8 +35,8 @@ For each arm, supply exactly one supported target field. A joint target goes in 
 3. deploy.py 只保留唯一入口 eval_one_episode(env_manager, policy_manager)，开头调用
    policy_manager.reset()。预测后先校验完整动作序列，再按原始槽位 ID 逐步执行并检查 executed。
    每步刷新活动槽位和观测，不保留任何 *_batch 函数。
-4. Model 只实现 reset()、update_obs(obs_list)、get_action(env_ids=None)。单环境同样使用列表，
-   按 obs["env_idx"] 维护槽位状态。仅支持单槽时声明 max_num_envs = 1，多槽验证通过后设置上限或 None。
+4. Model 继承 ModelPolicy，在包中导出为 Policy。实现 reset()、update_obs(obs_list, env_ids=None)、
+   get_action(env_ids=None)。单环境同样使用列表，按 env_ids 维护槽位状态。仅支持单槽时声明 max_num_envs = 1，多槽验证通过后设置上限或 None。
 5. 用 get_robot_action_dim_info(model_cfg["robot_description"], action_spec=..., state_spec=...)
    读取机械臂与夹爪维度。action_dim(action_spec) 返回默认维度，实际维度用
    len(flatten_action(action, action_spec))。每条嵌套动作按规格选择 joint_state 或 ee_pose。

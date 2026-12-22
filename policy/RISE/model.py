@@ -7,7 +7,7 @@ import sys
 import cv2
 import numpy as np
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.process_data import (
     get_robot_action_dim_info,
     pack_robot_state,
@@ -21,7 +21,7 @@ OFFLINE_DIR = UPSTREAM_DIR / "policy_and_value" / "policy_offline_and_value"
 SRC_DIR = OFFLINE_DIR / "src"
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         self.model_cfg = model_cfg
         self.action_type = model_cfg["action_type"]

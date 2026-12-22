@@ -4,11 +4,11 @@ import torch
 from .detr.act_policy import ACT
 from argparse import Namespace
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.process_data import pack_robot_state, unpack_robot_state, get_robot_action_dim_info
 import os
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
 
     def __init__(self, model_cfg):
         self.camera_names = model_cfg.get('camera_names', [])

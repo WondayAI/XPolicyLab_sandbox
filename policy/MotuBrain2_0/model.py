@@ -2,14 +2,14 @@
 
 from pathlib import Path
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
 from motubrain_robodojo import load_policy
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         super().__init__()
         setting = (model_cfg.get("bench_name"), model_cfg.get("env_cfg_type"), model_cfg.get("action_type"))

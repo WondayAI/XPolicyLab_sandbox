@@ -20,6 +20,7 @@ if not (SDK / "src/robosandbox_api/__init__.py").exists():
 if str(SDK) not in sys.path:
     sys.path.insert(0, str(SDK))
 from XPolicyLab.evaluation import EnvManager, PolicyManager, examiner
+from XPolicyLab.policy_template import BasePolicy, ModelPolicy
 from demos.consumer.evaluation.demo_policy import DemoPolicy, eval_episode as sdk_eval_episode
 from demos.provider.mock_robot import DemoSourceRobotEnv
 from robosandbox_api import ErrorCode, SandboxError, hold_action
@@ -33,12 +34,30 @@ from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
 class SandboxEvaluationTests(unittest.TestCase):
     def test_demo_defines_one_local_entry_point(self):
+        self.assertIs(PolicyRunner("demo_policy").policy_class, Model)
+        self.assertTrue(issubclass(Model, ModelPolicy))
+        self.assertTrue(issubclass(ModelPolicy, BasePolicy))
+        self.assertEqual(BasePolicy.__abstractmethods__, {"__init__", "reset", "close"})
+        self.assertFalse(issubclass(PolicyRunner("demo_agent").policy_class, ModelPolicy))
         self.assertEqual(deploy.eval_one_episode.__module__, deploy.__name__)
         self.assertFalse(hasattr(deploy, "eval_episode"))
         self.assertFalse(hasattr(deploy, "eval_one_episode_batch"))
         for cls in (Model, PolicyManager):
             self.assertFalse(hasattr(cls, "get_action_batch"))
             self.assertFalse(hasattr(cls, "update_obs_batch"))
+
+    def test_model_policy_defaults(self):
+        policy = ModelPolicy()
+        self.assertEqual(policy.max_num_envs, 1)
+        self.assertIsNone(policy.model)
+        policy.prepare_case({})
+        policy.reset()
+        with self.assertRaisesRegex(NotImplementedError, "update_obs"):
+            policy.update_obs([])
+        with self.assertRaisesRegex(NotImplementedError, "get_action"):
+            policy.get_action()
+        policy.on_trial_end({})
+        policy.close()
 
     def test_one_or_many_slots_use_the_same_list_contract(self):
         for n in (1, 3):
@@ -47,16 +66,19 @@ class SandboxEvaluationTests(unittest.TestCase):
                 provider.reset()
                 with link_session(env=provider) as link:
                     env = EnvManager(link)
-                    policy = PolicyManager(Model, {}, env)
-                    model = policy.model
-                    with patch.object(model, "reset", wraps=model.reset) as reset, \
+                    model = PolicyManager(Model, {}, env).policy
+                    with patch.object(model, "prepare_case") as prepare, \
+                         patch.object(model, "on_trial_end") as end, \
+                         patch.object(model, "reset", wraps=model.reset) as reset, \
                          patch.object(model, "update_obs", wraps=model.update_obs) as observe, \
                          patch.object(model, "get_action", wraps=model.get_action) as predict:
-                        deploy.eval_one_episode(env, policy)
+                        deploy.eval_one_episode(env, model)
                     ids = list(range(n))
+                    prepare.assert_called_once_with({"task_name": "align_blocks", "bench_name": "MockRobot"})
                     reset.assert_called_once_with()
-                    self.assertEqual([c.args[0] for c in predict.call_args_list], [ids, ids])
-                    self.assertEqual([[o["env_idx"] for o in c.args[0]] for c in observe.call_args_list],
+                    end.assert_called_once_with({})
+                    self.assertEqual([c.kwargs["env_ids"] for c in predict.call_args_list], [ids, ids])
+                    self.assertEqual([c.kwargs["env_ids"] for c in observe.call_args_list],
                                      [ids, ids, ids])
                     self.assertEqual(env.step_counts, [3] * n)
 
@@ -66,7 +88,7 @@ class SandboxEvaluationTests(unittest.TestCase):
             provider.reset()
             with link_session(env=provider) as link:
                 env = EnvManager(link)
-                policy = PolicyManager(Model, {}, env)
+                policy = PolicyManager(Model, {}, env).policy
                 frames = env.get_obs()["observations"]
                 policy.update_obs(frames)
                 chunks = policy.get_action()
@@ -166,17 +188,17 @@ class SandboxEvaluationTests(unittest.TestCase):
             provider.reset()
             with link_session(env=provider) as link:
                 env = EnvManager(link)
-                policy = PolicyManager(Model, {}, env)
+                policy = PolicyManager(Model, {}, env).policy
                 for ids in ([0, 1, 2], [2, 0]):
                     frames = env.get_obs(env_ids=ids)["observations"]
                     policy.update_obs(frames, ids)
-                color = policy.model.obs_buffer[2]["vision"]["cam_head"]["color"]
+                color = policy.obs_buffer[2]["vision"]["cam_head"]["color"]
                 self.assertIsInstance(color, np.ndarray)
                 self.assertEqual((color.dtype, color.shape), (np.uint8, (24, 24, 3)))
                 self.assertGreater(color[8, 2, 0], 150)
                 self.assertLess(color[8, 2, 2], 20)
-                self.assertEqual(list(policy.model.obs_buffer), [2, 0])
-                self.assertEqual(len(policy.model.get_action([2, 0])), 2)
+                self.assertEqual(list(policy.obs_buffer), [2, 0])
+                self.assertEqual(len(policy.get_action([2, 0])), 2)
 
     def test_examiner_rejects_wrong_robot_before_reset_and_releases_session(self):
         args = Mock(benchmark="RoboTwin", task="align_blocks", robot="typo",
@@ -205,16 +227,16 @@ class SandboxEvaluationTests(unittest.TestCase):
                 self.assertNotIn("seeds", private.model_metadata())
                 self.assertNotIn("action_type", private.model_metadata())
                 env = EnvManager(link, seeds=reset["seeds"])
-                policy = PolicyManager(Model, config, env)
+                policy = PolicyManager(Model, config, env).policy
                 cfg = policy.model_cfg
                 self.assertEqual((cfg["bench_name"], cfg["task_name"]), ("MockRobot", "cover_blocks"))
                 self.assertNotIn("action_type", cfg)
                 self.assertEqual(cfg["env_cfg_type"], "arx_x5")
                 self.assertEqual((cfg["seed"], cfg["seeds"], cfg["num_envs"]), (9, [9, 12], 2))
-                self.assertEqual(policy.model.action_dim, 14)
-                self.assertEqual((policy.model.env_cfg_type, policy.model.batch_size), ("arx_x5", 2))
-                self.assertEqual(policy.model.action_spec, env.action_spec)
-                self.assertEqual(policy.model.robot_action_dim_info, {"arm_dim": [6, 6], "ee_dim": [1, 1]})
+                self.assertEqual(policy.action_dim, 14)
+                self.assertEqual((policy.env_cfg_type, policy.batch_size), ("arx_x5", 2))
+                self.assertEqual(policy.action_spec, env.action_spec)
+                self.assertEqual(policy.robot_action_dim_info, {"arm_dim": [6, 6], "ee_dim": [1, 1]})
                 self.assertFalse(hasattr(env, "take_action_batch"))
                 for key in ("bench_name", "task_name", "env_cfg_type", "seed", "num_envs", "gpu_id"):
                     with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
@@ -252,7 +274,7 @@ class SandboxEvaluationTests(unittest.TestCase):
             provider.reset()
             with link_session(env=provider) as link:
                 env = EnvManager(link)
-                model = PolicyManager(Model, {}, env)
+                model = PolicyManager(Model, {}, env).policy
                 with patch.object(model, "get_action", return_value=[[{}]]):
                     with self.assertRaises(SandboxError):
                         deploy.eval_one_episode(env, model)
@@ -286,9 +308,9 @@ class SandboxEvaluationTests(unittest.TestCase):
                 with link_session(env=env) as link:
                     self.assertEqual(runner.run(link, seeds=seeds), [2, 2])
                 if i == 0:
-                    model = runner.policy.model
+                    model = runner.manager.policy
                     model.reset = Mock(wraps=model.reset)
-                self.assertIs(model, runner.policy.model)
+                self.assertIs(model, runner.manager.policy)
                 self.assertEqual(model.model_cfg.get("seeds"), seeds)
                 self.assertEqual(model.model_cfg.get("seed"), seeds[0] if seeds else None)
                 env.finish()

@@ -1,4 +1,25 @@
-class ModelTemplate:
+"""Shared policy interfaces."""
+
+from abc import ABC, abstractmethod
+
+
+class BasePolicy(ABC):
+    """Lifecycle shared by all policies. The adapter owns inference."""
+
+    @abstractmethod
+    def __init__(self, policy_cfg: dict):
+        """Initialize once per session."""
+
+    @abstractmethod
+    def reset(self):
+        """Clear per-episode state while keeping loaded resources."""
+
+    @abstractmethod
+    def close(self):
+        """Release session resources."""
+
+
+class ModelPolicy(BasePolicy):
     """
     Base template for a policy/model class.
     策略/模型类的基础模板。
@@ -44,14 +65,14 @@ class ModelTemplate:
     def _error_msg(self, msg: str) -> str:
         return f"{self.RED}[ERROR] {msg}{self.RESET}"
 
-    def update_obs(self, obs_list):
+    def update_obs(self, obs_list, env_ids=None):
         """Update one observation per active slot, including for a single slot.
 
-        Each observation contains its original env_idx and decoded RGB images.
+        Observations contain decoded RGB images and follow the order of env_ids.
         The optional extra_info.detailed_instruction provides the full task
         and public scoring description alongside the current instruction.
 
-        单环境和多环境都传入列表。每条观测包含原始槽号 env_idx 和 RGB 图像。
+        单环境和多环境都传入列表，观测按 env_ids 排列，图像已解码为 RGB。
         可选的 extra_info.detailed_instruction 提供完整任务描述与公开评分说明。
         """
         raise NotImplementedError(
@@ -90,5 +111,11 @@ class ModelTemplate:
         """
         Optional hook called after a trial finishes.
         在单次 trial 结束后调用的 hook。
+        """
+        pass
+
+    def close(self):
+        """Release resources owned by the model when the session ends.
+        在会话结束时释放模型持有的资源。
         """
         pass

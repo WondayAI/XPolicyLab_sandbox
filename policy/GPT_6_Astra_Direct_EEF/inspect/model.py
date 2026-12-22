@@ -10,10 +10,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg: dict[str, Any]) -> None:
         self.model_cfg = model_cfg
 

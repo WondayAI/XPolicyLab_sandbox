@@ -1,9 +1,9 @@
 """Public XPolicyLab model contract with an owned PhysicalRSI runtime."""
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from PhysicalRSI_baselines.robodojo.skill_model import Model as SkillModel
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         super().__init__()
         self.model = SkillModel(model_cfg)

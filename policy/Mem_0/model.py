@@ -24,7 +24,7 @@ from omegaconf import OmegaConf
 from PIL import Image
 from termcolor import cprint
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.action_chunks import validate_action_prediction
 from XPolicyLab.utils.process_data import (
     get_robot_action_dim_info,
@@ -82,7 +82,7 @@ def _standardize_image(color: np.ndarray) -> np.ndarray:
     return img
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         self.model_cfg = model_cfg
         self.action_type = model_cfg["action_type"]
@@ -376,7 +376,7 @@ class Model(ModelTemplate):
         return action
 
     # ------------------------------------------------------------------ #
-    # ModelTemplate compatibility (debug / legacy)
+    # ModelPolicy compatibility (debug / legacy)
     # ------------------------------------------------------------------ #
     @torch.inference_mode()
     def update_obs(self, obs):

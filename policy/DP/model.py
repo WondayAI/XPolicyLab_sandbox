@@ -12,11 +12,11 @@ sys.path.append(parent_dir)
 
 from diffusion_policy.workspace.robotworkspace import RobotWorkspace
 from diffusion_policy.env_runner.dp_runner import DPRunner
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.process_data import pack_robot_state, unpack_robot_state, get_robot_action_dim_info, get_action_dim
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
 
     def __init__(self, model_cfg):
         load_config_path = os.path.join(parent_dir, f'diffusion_policy/config/robot_dp.yaml')

@@ -14,7 +14,7 @@ from openpi.policies import policy_config as _policy_config
 from openpi.shared import normalize as _normalize
 from .inference_configs import get_config
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import candidate_checkpoint_roots
 from XPolicyLab.utils.process_data import (
     get_robot_action_dim_info,
@@ -86,7 +86,7 @@ def _resolve_pi05_model_root(model_cfg: dict[str, Any]) -> Path:
     return candidate_dirs[0]
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg: dict[str, Any]):
         if model_cfg.get("require_gpu", False):
             import jax

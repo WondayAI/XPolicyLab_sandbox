@@ -65,7 +65,7 @@ the agent decision. Code-program construction remains observation-dependent and
 uses the explicit public request budget.
 
 `runtime/` is an installable Python package installed by `install.sh`. The model
-entrypoint subclasses only `ModelTemplate` and delegates to its owned runtime;
+entrypoint subclasses only `ModelPolicy` and delegates to its owned runtime;
 entrypoints do not change the interpreter import path.
 
 The public client and private code worker default to a 1,800-second request budget.

@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
@@ -35,7 +35,7 @@ def _instruction(obs: dict[str, Any]) -> str:
     return value.strip()
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     """ME-Dex-1.0 adapter for Aloha-AgileX joint control."""
 
     def __init__(self, model_cfg: dict[str, Any]):

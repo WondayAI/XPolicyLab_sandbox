@@ -118,7 +118,7 @@ XPolicyLab 把模型侧依赖与环境侧依赖拆开，两侧保留各自原生
 
 **RoboSandbox 评测。** [demo_policy](policy/demo_policy/README.md) 在 [deploy.py](policy/demo_policy/deploy.py) 中完整定义评测循环，唯一入口为 `eval_one_episode(env_manager, policy_manager)`。评测端配置会话、按种子重置环境并负责每轮评分。策略的 `deploy.yml` 只保存模型设置。
 
-即使只有一个环境，策略也使用列表。策略通过 `get_obs(env_ids=env_ids)["observations"]` 读取观测，再调用 `policy_manager.update_obs(observations, env_ids)`。管理器为每条观测添加 `env_idx` 后调用 `Model.update_obs(obs_list)`。管理器和模型都用 `get_action(env_ids)` 按 ID 顺序为每个环境返回一段动作序列。评测循环通过 `take_action(actions, env_ids=env_ids)` 逐步执行。
+即使只有一个环境，策略也使用列表。策略通过 `get_obs(env_ids=env_ids)["observations"]` 读取观测，再调用 `policy_manager.update_obs(observations, env_ids)`。示例模型继承 [ModelPolicy](policy_template.py)，按原始槽位 ID 保存观测。`get_action(env_ids)` 按 ID 顺序为每个环境返回一段动作序列。评测循环通过 `take_action(actions, env_ids=env_ids)` 逐步执行。
 
 **现有策略服务。** 下图、适配器目录和模型接口说明现有策略使用的 WebSocket 流程。具体启动方式见各策略的 README。
 

@@ -22,7 +22,7 @@ _CHECKPOINTS_DIR = _POLICY_DIR / "checkpoints"
 if str(_IMPORTABLE_ROOT) not in sys.path:
     sys.path.insert(0, str(_IMPORTABLE_ROOT))
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import candidate_checkpoint_roots
 from XPolicyLab.utils.process_data import (
     get_robot_action_dim_info,
@@ -255,7 +255,7 @@ def _resolve_dtype(name: str) -> torch.dtype:
     return dtypes[normalized]
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     """XPolicyLab model contract backed by the checkpoint's public HF API."""
 
     def __init__(self, model_cfg: dict[str, Any]) -> None:
