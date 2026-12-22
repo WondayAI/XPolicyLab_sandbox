@@ -52,7 +52,7 @@ import torch
 from PIL import Image
 from scipy.spatial.transform import Rotation
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 
 _SUPPORTED_BENCH_NAMES = ("RoboDojo", "RoboDojo_real")
 
@@ -188,7 +188,7 @@ def _ee_pose_mibot_to_sim(
 # ---------------------------------------------------------------------------
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg: dict[str, Any]):
         self.model_cfg = model_cfg
         self.action_type = model_cfg.get("action_type", "ee")
@@ -608,7 +608,7 @@ class Model(ModelTemplate):
         return _ee_pose_mibot_to_sim(abs_pos_m, abs_rotm_m, self._eef_reframe_p_inv)
 
     # ------------------------------------------------------------------
-    # ModelTemplate interface
+    # ModelPolicy interface
     # ------------------------------------------------------------------
 
     def update_obs(self, obs):

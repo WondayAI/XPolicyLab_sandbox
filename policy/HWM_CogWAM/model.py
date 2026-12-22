@@ -5,8 +5,8 @@ loading, tri-view camera compositing, state normalization, flow-matching
 action generation, chunk/replan bookkeeping and event-memory semantic-state
 tracking — lives in CogWAM's own ``cogwam.eval.robodojo_policy.Model``,
 imported here unmodified. That class already implements the exact
-``ModelTemplate`` contract XPolicyLab requires (it is written against
-``XPolicyLab.model_template.ModelTemplate`` directly): see
+``ModelPolicy`` contract XPolicyLab requires (it is written against
+``XPolicyLab.policy_template.ModelPolicy`` directly): see
 ``CogWAM/cogwam/eval/robodojo_policy.py`` in this directory for the
 implementation and for the chunk/replan and event-memory protocol.
 

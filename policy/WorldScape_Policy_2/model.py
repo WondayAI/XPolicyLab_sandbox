@@ -11,7 +11,7 @@ from typing import Any
 
 import numpy as np
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import candidate_checkpoint_roots
 from XPolicyLab.utils.process_data import (
     get_robot_action_dim_info,
@@ -132,7 +132,7 @@ def resolve_checkpoint(model_cfg: dict[str, Any], worldscape_root: Path) -> Path
     )
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     """One-environment XPolicyLab adapter for the WorldScape Policy 2 runtime.
 
     XPolicyLab owns transport and simulator execution. This adapter owns the

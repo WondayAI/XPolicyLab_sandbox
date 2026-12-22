@@ -18,7 +18,7 @@ import numpy as np
 import torch
 from PIL import Image
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import candidate_checkpoint_roots
 from XPolicyLab.utils.process_data import get_robot_action_dim_info, pack_robot_state, unpack_robot_state
 from .runtime import ACTIVE, InferenceRuntime, bundled_module, validate_contract
@@ -185,7 +185,7 @@ def stage_bundle(source, local_dir, enabled=True):
     return target
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def get_action(self):
         return self.get_action_batch([self._latest_env_idx_list[0]])[0]
 

@@ -3,10 +3,10 @@
 The agent runs inside the RoboDojo evaluation client (deploy.py); RoboDojo still connects to a policy server and
 calls reset() before every episode, so this Model answers that contract and refuses any request for actions.
 """
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         self.model_cfg = model_cfg
 

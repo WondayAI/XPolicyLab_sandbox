@@ -93,7 +93,7 @@ EVAL_ENV_TYPE=debug EVAL_EPISODES=3 NUM_ENVS=2 EVAL_TIMEOUT_S=60 \
   bash eval.sh RoboDojo stack_bowls null arx_x5 7 0 0 current current
 ```
 
-The examiner requests seeds `[7, 8]`, `[9, 10]` and `[11, 12]`, issues a fresh grant per round and prints `3 rounds, 6 trials, mean score=1.000000`. The runner loads the model once and calls `prepare_case` and `eval_one_episode` (which calls `policy_manager.reset()`) for each round, closing the model after the last one. A task or robot schema change requires a new launch.
+The examiner requests seeds `[7, 8]`, `[9, 10]` and `[11, 12]`, issues a fresh grant per round and prints `3 rounds, 6 trials, mean score=1.000000`. The runner loads the model once and calls `eval_one_episode` (which calls `policy_manager.reset()`) for each round, closing the model after the last one. A task or robot schema change requires a new launch.
 
 `EVAL_TIMEOUT_S` defaults to 3600 seconds per policy round. Allow time for model loading and shutdown. A policy timeout, `SIGINT` or `SIGTERM` stops the policy process group. Simulator startup, reset and scoring run separately. A native simulator call must return before the examiner can finish its own cleanup.
 
@@ -126,10 +126,11 @@ The examiner publishes the final JSON after the policy, session and RPC server s
 
 [deploy.py](deploy.py) exposes one entry point, `eval_one_episode(env_manager, policy_manager)`. One slot and many slots follow the same loop.
 
-1. Call `policy_manager.reset()` at the start of the episode.
-2. While `not env_manager.is_done`, read `env_ids = env_manager.active_env_ids`, fetch observations via `env_manager.get_obs(env_ids=env_ids)["observations"]`, and call `policy_manager.update_obs(obs_list, env_ids=env_ids)`. The manager adds `env_idx` before handing the RGB observations to [Model.update_obs(obs_list)](model.py).
+1. Call `policy_manager.prepare_case(env_manager.case_metadata())` and `policy_manager.reset()` at the start of the episode.
+2. While `not env_manager.is_done`, read `env_ids = env_manager.active_env_ids`, fetch observations via `env_manager.get_obs(env_ids=env_ids)["observations"]`, and call `policy_manager.update_obs(obs_list, env_ids=env_ids)`. The demo [Model](model.py) implements the shared [ModelPolicy](../../policy_template.py) interface and stores each RGB observation by its original slot ID.
 3. When the previous chunk is exhausted, call `policy_manager.get_action(env_ids=env_ids)`. Check that every slot has a nonempty chunk of the same length and validate all actions before sending the first step.
 4. Send one step with `env_manager.take_action(current_actions, env_ids=env_ids)`. Check `executed` by original slot ID. Refresh the active IDs and observations before the next step, keeping the remaining actions tied to their original IDs.
+5. Call `policy_manager.on_trial_end({})` when the episode completes.
 
 For `env_ids=[2, 0]`, `chunks[0][1]` is the second action for slot 2. If slot 0 finishes, the next step sends only slot 2's action. A single slot still returns `[[action_0, action_1]]`. A policy limited to one slot declares `max_num_envs = 1` and uses these same methods. Environment calls default to all slots. `policy_manager.get_action()` defaults to the IDs in the last observation batch, in order.
 

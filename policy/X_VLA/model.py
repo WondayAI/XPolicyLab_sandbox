@@ -18,7 +18,7 @@ for _path in (str(_REPO_ROOT), str(_CUR_DIR), str(_XVLA_ROOT)):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
@@ -328,7 +328,7 @@ def action_chunk_to_ee_dict_list(action_chunk: np.ndarray):
     return actions
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         self.task_name = self.model_cfg.get("task_name", "default_task")

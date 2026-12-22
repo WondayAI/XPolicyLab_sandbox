@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.process_data import (
     get_robot_action_dim_info,
     pack_robot_state,
@@ -284,7 +284,7 @@ def _validate_mot_runtime_contract(metadata: dict[str, Any]) -> None:
             )
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     """XPolicyLab policy facade backed by the active CogWAM websocket server."""
 
     def __init__(self, model_cfg):

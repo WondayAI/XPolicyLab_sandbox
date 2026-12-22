@@ -33,7 +33,7 @@ from a1.torch_util import get_local_rank, seed_all  # noqa: E402
 from a1.util import resource_path  # noqa: E402
 from a1.vla.affordvla import AffordVLA  # noqa: E402
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import candidate_checkpoint_roots
 from XPolicyLab.utils.process_data import (
     get_robot_action_dim_info,
@@ -253,7 +253,7 @@ def _load_a1_model(checkpoint_path: str, seed: int):
     return model, model_cfg
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         self.model_cfg = model_cfg
         self.action_type = model_cfg["action_type"]

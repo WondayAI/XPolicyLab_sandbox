@@ -8,7 +8,7 @@ import numpy as np
 
 # The package lives in the benchmark workspace, above the XPolicyLab checkout.
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.policy.JoyAI_VL.model import Model
 from XPolicyLab.policy.JoyAI_VL.deploy import eval_one_episode
 from XPolicyLab.utils.process_data import decode_obs_images, encode_image_bit
@@ -16,7 +16,7 @@ from XPolicyLab.utils.process_data import decode_obs_images, encode_image_bit
 
 class Boundary(unittest.TestCase):
     def test_actual_model_contract(self):
-        self.assertTrue(issubclass(Model, ModelTemplate))
+        self.assertTrue(issubclass(Model, ModelPolicy))
         for method in ('__init__', 'reset', 'update_obs', 'update_obs_batch',
                        'get_action', 'get_action_batch'):
             self.assertTrue(callable(getattr(Model, method, None)), method)

@@ -1,7 +1,7 @@
 """XPolicyLab bridge for MWA-Phoenix RoboTwin joint-action inference."""
 
 import numpy as np
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.process_data import (
     get_robot_action_dim_info,
     get_batch_size,
@@ -12,7 +12,7 @@ from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 from .runtime.loader import POLICY_DIR, build_runtime
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     """Translate XPolicyLab RGB observations and joint actions for MWA-Phoenix."""
 
     def __init__(self, model_cfg):

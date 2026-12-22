@@ -6,7 +6,7 @@ from typing import Any
 
 import numpy as np
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.process_data import (
     get_robot_action_dim_info,
     pack_robot_state,
@@ -65,7 +65,7 @@ def env_indices(value: Any) -> list[int]:
     return indices
 
 
-class StatefulWAMAdapter(ModelTemplate):
+class StatefulWAMAdapter(ModelPolicy):
     """Stateful WAM adapter; subclasses provide model loading.
 
     Batched evaluation keeps one session per env_idx, so memory frames,

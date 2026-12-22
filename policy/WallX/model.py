@@ -24,7 +24,7 @@ RPC surface (reachable through ``model_client.call(func_name=...)``):
 from pathlib import Path
 
 import numpy as np
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
@@ -44,7 +44,7 @@ _EE_ACTION_KEYS = {
 }
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     """XPolicyLab entry point; ``model_cfg`` is ``deploy.yml`` plus overrides."""
 
     def __init__(self, model_cfg):
@@ -142,7 +142,7 @@ class Model(ModelTemplate):
         return actions
 
     # ------------------------------------------------------------------
-    # ModelTemplate contract
+    # ModelPolicy contract
     # ------------------------------------------------------------------
     def update_obs(self, obs):
         self.policy.update_obs(obs)

@@ -30,7 +30,7 @@ class DemoLoopTests(unittest.TestCase):
         link = link_session(env=provider)
         self.addCleanup(link.close)
         self.env = EnvManager(link)
-        self.policy = PolicyManager(Model, {}, self.env)
+        self.policy = PolicyManager(Model, {}, self.env).policy
         self.addCleanup(self.policy.close)
         self.frames = self.env.get_obs()["observations"]
 
@@ -50,7 +50,7 @@ class DemoLoopTests(unittest.TestCase):
         self.assertEqual(self.policy.get_action(), [])
 
     def test_hold_width_follows_available_readings(self):
-        self.assertEqual(self.policy.model.action_dim, 14)
+        self.assertEqual(self.policy.action_dim, 14)
         for arm in ("left_arm", "right_arm"):
             del self.frames[1]["state"][arm]["joint_state"]
         self.policy.update_obs(self.frames)
@@ -59,21 +59,21 @@ class DemoLoopTests(unittest.TestCase):
             for arm in ("left_arm", "right_arm"):
                 self.assertEqual(list(action[arm]), [field])
             self.assertEqual(flatten_action(action, self.env.action_spec).size, width)
-            self.assertEqual(self.policy.model.action_dim, width)
+            self.assertEqual(self.policy.action_dim, width)
         self.policy.get_action()
-        self.assertIsNone(self.policy.model.action_dim)
+        self.assertIsNone(self.policy.action_dim)
         self.policy.reset()
         self.assertEqual(self.policy.get_action(), [])
-        self.assertEqual(self.policy.model.action_dim, 14)
+        self.assertEqual(self.policy.action_dim, 14)
 
     def test_hold_rejects_conflicting_joint_order_before_motion(self):
         cfg = self.env.model_metadata()
         joint = cfg["action_spec"]["left_arm"]["joint_state"]
         joint["names"] = list(reversed(joint["names"]))
-        model = Model(cfg)
-        model.update_obs([dict(self.frames[0], env_idx=0)])
+        policy = Model(cfg)
+        policy.update_obs([self.frames[0]])
         with self.assertRaisesRegex(ValueError, "joint order"):
-            model.get_action([0])
+            policy.get_action([0])
         self.assertEqual(self.env.step_counts, [0, 0])
 
     def test_hold_allows_unused_joint_order_conflict_when_using_ee_pose(self):
@@ -81,14 +81,14 @@ class DemoLoopTests(unittest.TestCase):
         for arm in ("left_arm", "right_arm"):
             joint = cfg["action_spec"][arm]["joint_state"]
             joint["names"] = list(reversed(joint["names"]))
-        model = Model(cfg)
-        obs = dict(self.frames[0], env_idx=0)
+        policy = Model(cfg)
+        obs = dict(self.frames[0])
         obs["state"] = {
             part: {k: v for k, v in fields.items() if not (part in ("left_arm", "right_arm") and k == "joint_state")}
             for part, fields in obs["state"].items()
         }
-        model.update_obs([obs])
-        action = model.get_action([0])[0][0]
+        policy.update_obs([obs])
+        action = policy.get_action([0])[0][0]
         self.assertEqual(list(action["left_arm"]), ["ee_pose"])
         self.assertEqual(list(action["right_arm"]), ["ee_pose"])
 
@@ -121,17 +121,17 @@ class DemoLoopTests(unittest.TestCase):
 
     def test_twin_holds_both_poses_when_one_arm_lacks_joint_readings(self):
         self.env.bench_name = "RoboTwin"
-        manager = PolicyManager(Model, {}, self.env)
-        self.addCleanup(manager.close)
+        policy = PolicyManager(Model, {}, self.env).policy
+        self.addCleanup(policy.close)
         del self.frames[1]["state"]["left_arm"]["joint_state"]
-        manager.update_obs(self.frames[1:], [1])
-        for action in manager.get_action()[0]:
+        policy.update_obs(self.frames[1:], [1])
+        for action in policy.get_action()[0]:
             for arm in ("left_arm", "right_arm"):
                 self.assertEqual(list(action[arm]), ["ee_pose"])
-        self.assertEqual(manager.model.action_dim, 16)
+        self.assertEqual(policy.action_dim, 16)
         del self.frames[1]["state"]["right_arm"]["ee_pose"]
         with self.assertRaises(ValueError):
-            manager.get_action()
+            policy.get_action()
 
     def test_skipped_active_slot_aborts_without_retry(self):
         with patch.object(self.env, "take_action", side_effect=[

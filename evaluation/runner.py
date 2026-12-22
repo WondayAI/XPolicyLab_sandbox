@@ -13,7 +13,7 @@ from pathlib import Path
 
 import yaml
 
-from .managers import EnvManager, PolicyManager, _seed_metadata
+from .managers import EnvManager, PolicyManager
 
 
 def policy_parser(*, metadata_only=False):
@@ -45,34 +45,29 @@ class PolicyRunner:
         self.config = load_config(
             Path(deploy.__file__).with_name("deploy.yml"), policy_name, ckpt_name
         )
-        self.model_class = import_module(f"{package}.model").Model
-        self.policy = None
+        self.policy_class = import_module(package).Policy
+        self.manager = None
 
     def run(self, link, *, seeds=None):
         env = EnvManager(link, seeds=seeds)
         if env.is_done:
-            if self.policy is not None:
+            if self.manager is not None:
                 # Empty slots can lack cameras. Clear history without binding a
                 # model schema to frames that will never be used for inference.
-                self.policy.bind_seeds(env.seeds)
-                self.policy.reset()
+                self.manager.bind_seeds(env.seeds)
+                self.manager.reset()
             return env.step_counts
-        if self.policy is None:
-            self.policy = PolicyManager(self.model_class, self.config, env)
+        if self.manager is None:
+            self.manager = PolicyManager(self.policy_class, self.config, env)
         else:
-            self.policy.bind_episode(env)
-        model = self.policy.model
-        model.prepare_case({
-            "task_name": env.task_name, "bench_name": env.bench_name, **_seed_metadata(env.seeds)
-        })
-        self.evaluate(env, self.policy)
-        model.on_trial_end({})
+            self.manager.bind_episode(env)
+        self.evaluate(env, self.manager.policy)
         return env.step_counts
 
     def close(self):
-        if self.policy is not None:
-            self.policy.close()
-            self.policy = None
+        if self.manager is not None:
+            self.manager.close()
+            self.manager = None
 
 
 def run_episode(link, policy_name, *, ckpt_name=None, seeds=None):

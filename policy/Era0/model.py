@@ -125,12 +125,12 @@ def _parse_history_per_view(value: Any, *, history_size: int, num_views: int = 3
     return result
 
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.process_data import get_robot_action_dim_info
 from .checkpoint import resolve_assets
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     """Model-server interface matching RoboDojo's websocket protocol."""
 
     def __init__(self, cfg: dict[str, Any]):

@@ -11,7 +11,7 @@ import sys
 
 import numpy as np
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 from XPolicyLab.utils.process_data import (
     get_robot_action_dim_info,
@@ -79,7 +79,7 @@ def observation_to_robotwin(observation: Mapping, layout: dict) -> dict:
     return record
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     """Serve one environment and execute joint actions with continuous grippers."""
 
     def __init__(self, model_cfg):

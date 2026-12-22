@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 
 
 CURRENT_DIR = Path(__file__).resolve().parent
@@ -271,7 +271,7 @@ def _lookup_config(config: Any, path: tuple[str, ...], default: Any = None) -> A
     return cursor
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         self.action_type = self.model_cfg["action_type"]

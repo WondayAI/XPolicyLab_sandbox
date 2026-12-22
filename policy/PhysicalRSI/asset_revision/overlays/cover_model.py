@@ -5,13 +5,13 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 from physicalrsi_observed_geometry.robot import base_from_observation
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from .perception import initial_scene
 from .curobo_planner import CuroboPlanner
 ARMS=('left','right')
 QUAT={'left':[.6130,-.3593,.6163,.3392],'right':[.3814,-.6197,.3785,.5720]}
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self,model_cfg):
         super().__init__()
         self.planners={}

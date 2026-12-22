@@ -2,7 +2,7 @@ from pathlib import Path
 import os,json,time
 from concurrent.futures import ThreadPoolExecutor
 import cv2,numpy as np
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from .controller import PrivilegedPourLiquidIntoCupModel
 from .plan import resolve_pour_plan
 from .perception import registration,pose,observed_bottle_fit
@@ -10,7 +10,7 @@ from physicalrsi_observed_geometry.calibrated_depth_scene import calibrated_dept
 from itertools import product
 from .sam.sam3_http import segment_many_http
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self,model_cfg):
         super().__init__()
         self.core=PrivilegedPourLiquidIntoCupModel(model_cfg)

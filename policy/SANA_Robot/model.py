@@ -15,7 +15,7 @@ import warnings
 from pathlib import Path
 
 import torch
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.policy.SANA_Robot import robodojo, runtime
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 from XPolicyLab.utils.process_data import get_robot_action_dim_info
@@ -27,7 +27,7 @@ POSE_CHECK_DEGREES = 1.0
 SEED_STRIDE = 1_000_003
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     """SANA-Robot-AR or SANA-Robot-base served to one environment."""
 
     def __init__(self, model_cfg):

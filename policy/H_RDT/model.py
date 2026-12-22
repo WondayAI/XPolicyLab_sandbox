@@ -10,7 +10,7 @@ import torch
 import yaml
 from PIL import Image
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.process_data import (
     get_robot_action_dim_info,
     pack_robot_state,
@@ -94,7 +94,7 @@ def _extract_image(observation, camera_names):
     raise KeyError(f"Could not find camera image from candidates: {camera_names}")
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         self.policy_name = self.model_cfg.get("policy_name", "H_RDT")

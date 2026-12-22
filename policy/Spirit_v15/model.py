@@ -12,7 +12,7 @@ import numpy as np
 import torch
 from scipy.spatial.transform import Rotation
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.policy.Spirit_v15.spirit_v15.model import SpiritVLAPolicy
 
 _POLICY_DIR = Path(__file__).resolve().parent
@@ -344,7 +344,7 @@ def _patch_spirit_backbone_config(config_path: Path, backbone_override: str | No
     return original
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg: dict[str, Any]):
         self.model_cfg = dict(model_cfg)
         self.device = self._get_device(self.model_cfg.get("device", "auto"))

@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 import torch
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import candidate_checkpoint_roots
 from XPolicyLab.utils.process_data import (
     get_robot_action_dim_info,
@@ -63,7 +63,7 @@ def _resolve_checkpoint(model_cfg: dict[str, Any]) -> Path:
     return checkpoint
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     """Adapt Focus-VLWA chunk inference to the XPolicyLab model contract."""
 
     def __init__(self, model_cfg: dict[str, Any]):

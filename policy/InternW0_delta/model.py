@@ -13,7 +13,7 @@ import torch
 import torchvision.transforms.functional as transforms_F
 from omegaconf import OmegaConf
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 
 from ._adapter_base import StatefulWAMAdapter, as_bool, optional_float, optional_int
@@ -104,7 +104,7 @@ def build_training_exact_canvas(
     return canvas.mul(2.0).sub(1.0)
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     """XPolicyLab model adapter with one stateful WAM session per RoboDojo environment."""
 
     __init__ = StatefulWAMAdapter.__init__

@@ -22,7 +22,7 @@ For a new RoboSandbox adapter or a requested migration, use the [migration guide
 
 1. Keep `deploy.yml` model-only and get runtime settings from the session. Use `get_robot_action_dim_info` with the robot description and session specs for arm and hand widths. Use `action_dim(action_spec)` for the default width and `len(flatten_action(action, action_spec))` for the predicted fields.
 2. Define the complete loop directly in [deploy.py](../../../policy/demo_policy/deploy.py) with one entry point, `eval_one_episode(env_manager, policy_manager)`. Use `eval.sh` to start the examiner and policy runner. The examiner owns environment reset and scoring.
-3. Keep lists even for one slot. Call `policy_manager.update_obs(observations, env_ids)` every step. It adds `env_idx` to each observation for `Model.update_obs(obs_list)`. Store history by this ID. Implement `get_action(env_ids)` on the model and call it through `policy_manager.get_action(env_ids)`. Return one sequence of nested actions per requested ID in order, matching `model_cfg["action_spec"]`.
+3. Keep lists even for one slot. Call `policy_manager.update_obs(observations, env_ids)` every step. Store history by the original slot IDs supplied in `env_ids`. Implement `get_action(env_ids)` on the model and call it through `policy_manager.get_action(env_ids)`. Return one sequence of nested actions per requested ID in order, matching `model_cfg["action_spec"]`.
 4. Declare `max_num_envs` and clear per-slot history in `reset()`. Run the target adapter's debug checks with raw and JPEG frames. Use `EVAL_EPISODES=2` to verify model reuse across rounds and test that finishing one slot preserves all other slot IDs.
 
 For an existing WebSocket adapter, follow the workflow below. Keep the shared RGB, data conversion, checkpoint and documentation conventions for both paths.
@@ -48,7 +48,7 @@ For an existing WebSocket adapter, follow the workflow below. Keep the shared RG
 
 ## WebSocket model contract (`model.py`)
 
-Define `class Model(ModelTemplate)`, importing `ModelTemplate` from `XPolicyLab.model_template`:
+Define `class Model(ModelPolicy)`, importing `ModelPolicy` from `XPolicyLab.policy_template`:
 
 | Method | Contract |
 | --- | --- |

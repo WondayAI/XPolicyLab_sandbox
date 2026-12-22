@@ -13,7 +13,7 @@ from typing import Any
 
 import numpy as np
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import candidate_checkpoint_roots
 from XPolicyLab.utils.process_data import (
     get_robot_action_dim_info,
@@ -158,7 +158,7 @@ def _normalize_prompt(observation: dict, default_prompt: str) -> str:
     return default_prompt if not instruction or not str(instruction).strip() else str(instruction)
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     """Run DM0.5-Mem inference in the XPolicyLab policy-server process."""
 
     def __init__(self, model_cfg: dict):

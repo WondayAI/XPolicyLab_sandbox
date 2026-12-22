@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 
 
@@ -95,7 +95,7 @@ def _env_id(value):
     return int(value)
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     """XPolicyLab adapter for the published, unmodified WorldLAPolicy.
 
     One server serves one evaluation stream (single environment or explicit

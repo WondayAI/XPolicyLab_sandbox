@@ -16,7 +16,7 @@ from unittest.mock import Mock
 
 import numpy as np
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.action_chunks import validate_action_prediction
 from XPolicyLab.utils.process_data import unpack_robot_state
 
@@ -51,7 +51,7 @@ class Mem0ActionValidationTests(unittest.TestCase):
             POLICY / "Mem_0" / "source" / "agent" / "memorymatters_agent.py",
             "MemoryMattersAgent", {"accumulate_actions_chunk", "get_smoothed_actions"}, namespace,
         ))
-        cls.Model = type("Mem0Adapter", (ModelTemplate,), load_methods(
+        cls.Model = type("Mem0Adapter", (ModelPolicy,), load_methods(
             POLICY / "model.py", "Model", {
                 "_start_macro_chunk", "_postprocess_chunk",
                 "_env16_to_packed14", "_denormalize_action", "_advance_macro_iter",

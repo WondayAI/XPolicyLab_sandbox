@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from XPolicyLab.policy_template import BasePolicy
+
 if TYPE_CHECKING:
     from robosandbox_api.access import SessionLink
 
@@ -79,6 +81,10 @@ class EnvManager:
     def step_counts(self):
         return self._link.step_counts
 
+    @property
+    def instructions(self):
+        return self._link.instructions
+
     def get_robot_description(self, slot=0):
         return self._link.get_robot_description(slot)
 
@@ -103,36 +109,37 @@ class EnvManager:
     def cancel_chunk(self, env_ids=None):
         return self._link.cancel_chunk(env_ids=env_ids)
 
+    def case_metadata(self):
+        return {"task_name": self.task_name, "bench_name": self.bench_name, **_seed_metadata(self.seeds)}
+
     def model_metadata(self):
         metadata = self.task_specs[self._schema_slot]["metadata"]
         return {
-            "bench_name": self.bench_name,
-            "task_name": self.task_name,
+            **self.case_metadata(),
             "env_cfg_type": self.env_cfg_type,
             "num_envs": self.num_envs,
             "robot_description": self.get_robot_description(self._schema_slot),
             "action_spec": deepcopy(self.action_spec),
             "state_spec": deepcopy(metadata.get("state_spec", {})),
             "camera_spec": deepcopy(metadata.get("camera_spec", {})),
-            **_seed_metadata(self.seeds),
         }
 
 
 class PolicyManager:
-    """Initialize the model locally after the environment supplies its specs."""
+    """Initialize the policy locally after the environment supplies its specs."""
 
-    def __init__(self, model_class, config, env_manager: EnvManager):
+    def __init__(self, policy_class: type[BasePolicy], config, env_manager: EnvManager):
         metadata = env_manager.model_metadata()
         reserved = set(metadata) | {"seed", "seeds", "gpu_id", "eval_batch", "protocol", "host", "port"}
         conflicts = sorted(reserved.intersection(config))
         if conflicts:
             raise ValueError(f"Remove environment settings from policy config: {conflicts}")
-        allowed = getattr(model_class, "deployment_keys", None)
+        allowed = getattr(policy_class, "deployment_keys", None)
         if allowed is not None:
             unknown = sorted(set(config).difference(allowed), key=str)
             if unknown:
                 raise ValueError(f"Unknown policy settings: {unknown}")
-        limit = getattr(model_class, "max_num_envs", 1)
+        limit = getattr(policy_class, "max_num_envs", 1)
         if limit is not None and (type(limit) is not int or limit < 1):
             raise ValueError("max_num_envs must be a positive integer or None")
         if limit is not None and env_manager.num_envs > limit:
@@ -141,7 +148,7 @@ class PolicyManager:
         self._session_metadata = {
             k: deepcopy(v) for k, v in metadata.items() if k not in ("seed", "seeds")
         }
-        self.model = model_class(self.model_cfg)
+        self.policy = policy_class(self.model_cfg)
 
     def bind_episode(self, env_manager: EnvManager):
         """Reuse weights only for matching tasks and robot schemas."""
@@ -158,21 +165,7 @@ class PolicyManager:
         self.model_cfg.update(_seed_metadata(seeds))
 
     def reset(self):
-        self.model.reset()
-
-    def update_obs(self, obs_list, env_ids=None):
-        ids = list(range(len(obs_list))) if env_ids is None else env_ids
-        observations = [
-            dict(obs, env_idx=idx)
-            for obs, idx in zip(obs_list, ids, strict=True)
-        ]
-        self.model.update_obs(observations)
-
-    def get_action(self, env_ids=None):
-        """Let the model default to its currently buffered slots, in observation order."""
-        return self.model.get_action(env_ids)
+        self.policy.reset()
 
     def close(self):
-        close = getattr(self.model, "close", None)
-        if close is not None:
-            close()
+        self.policy.close()

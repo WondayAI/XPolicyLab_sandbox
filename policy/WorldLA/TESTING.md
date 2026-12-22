@@ -19,7 +19,7 @@ This record describes pipeline validation, **not** a full RoboTwin leaderboard r
 
 | Check | Result |
 | --- | --- |
-| Required files, YAML keys and ModelTemplate lifecycle | Pass |
+| Required files, YAML keys and ModelPolicy lifecycle | Pass |
 | Shell syntax and Python compilation | Pass |
 | Ruff lint | Pass |
 | Image-operation audit | No adapter decoding, encoded-image writing or RGB/BGR swaps |

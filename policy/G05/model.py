@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.process_data import (
     get_batch_size,
     get_robot_action_dim_info,
@@ -29,7 +29,7 @@ BATCH_ENV_INDICES_KEY = "__xpolicylab_batch_env_indices__"
 G05_HISTORY_OBSERVATIONS_KEY = "__g05_history_observations__"
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         self.model_cfg = model_cfg
         self.action_type = str(model_cfg.get("action_type", "joint"))

@@ -36,7 +36,7 @@ from .lingbot_vla.lingbotvla.models.vla.pi0.modeling_lingbot_vla import LingbotV
 from .lingbot_vla.lingbotvla.data.vla_data.transform import Normalizer, prepare_images, prepare_language, prepare_state
 from .lingbot_vla.lingbotvla.models import build_processor
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.process_data import get_robot_action_dim_info, pack_robot_state, unpack_robot_state
 
 def set_seed_everywhere(seed: int):
@@ -272,7 +272,7 @@ def encode_obs(observation, action_type, robot_action_dim_info, default_prompt):
             "task": prompt,
         }
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     '''
     policy wrapper to support action ensemble or chunk execution
     '''

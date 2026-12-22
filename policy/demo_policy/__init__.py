@@ -1,1 +1,1 @@
-"""Policy-driven reference adapter. See deploy.py for the full control loop."""
+from .model import Model as Policy

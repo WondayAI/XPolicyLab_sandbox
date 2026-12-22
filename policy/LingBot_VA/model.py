@@ -12,7 +12,7 @@ for _path in (str(_REPO_ROOT),):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.process_data import (
     get_robot_action_dim_info,
     pack_robot_state,
@@ -104,7 +104,7 @@ def encode_obs(observation, action_type, robot_action_dim_info, default_prompt):
     }
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     """RoboDojo bridge client -> official wan_va_server (WebsocketPolicyServer)."""
 
     def __init__(self, model_cfg) -> None:
@@ -430,7 +430,7 @@ class Model(ModelTemplate):
         )
 
     def get_action_batch(self, env_idx_list=None, **kwargs):
-        # Required ModelTemplate hook. The previous implementation inferred env0
+        # Required ModelPolicy hook. The previous implementation inferred env0
         # once and copied that chunk to every env; do not restore that behavior.
         raise NotImplementedError(
             "LingBot_VA wan_va_server keeps one global KV/VAE cache and cannot "

@@ -1,13 +1,13 @@
 """Optional XPolicyLab boundary; the application never imports this module."""
 
 import numpy as np
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
 from .policy_model import Model as PolicyModel
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         super().__init__()
         if (model_cfg.get("env_cfg_type"), model_cfg.get("action_type")) != (

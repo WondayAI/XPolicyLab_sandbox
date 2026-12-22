@@ -10,7 +10,7 @@ import numpy as np
 import torch
 from PIL import Image
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.process_data import pack_robot_state, unpack_robot_state
 
 
@@ -140,7 +140,7 @@ def _unpack_robot_state(actions, action_type: str, robot_action_dim_info: dict) 
     return [result] if isinstance(result, dict) else result
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         self.action_type = str(self.model_cfg["action_type"])

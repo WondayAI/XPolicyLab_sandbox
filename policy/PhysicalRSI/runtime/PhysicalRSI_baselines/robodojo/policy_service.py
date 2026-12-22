@@ -144,10 +144,10 @@ async def worker(spec, root):
         model_type = Model
         if spec.get("model_adapter") == "xpolicylab":
             from .xpolicy_adapter import Model as Adapter
-            from XPolicyLab.model_template import ModelTemplate
+            from XPolicyLab.policy_template import ModelPolicy
             from XPolicyLab.utils import process_data
 
-            for module in (Adapter, ModelTemplate, process_data):
+            for module in (Adapter, ModelPolicy, process_data):
                 source = getattr(module, "__file__", None)
                 if source is None:
                     source = sys.modules[module.__module__].__file__

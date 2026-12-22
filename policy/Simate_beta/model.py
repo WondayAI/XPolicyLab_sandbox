@@ -9,7 +9,7 @@ from safetensors.torch import load_file
 import sentencepiece
 import torch
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
@@ -20,7 +20,7 @@ from .processing import CAMERAS, action_dict, camera_image, decode_actions, prep
 POLICY_DIR = Path(__file__).resolve().parent
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         if model_cfg.get("action_type") != "joint":

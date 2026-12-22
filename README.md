@@ -115,7 +115,7 @@ XPolicyLab separates model-side dependencies from environment-side dependencies,
 
 **RoboSandbox evaluation.** [demo_policy](policy/demo_policy/README.md) defines the entire loop in [deploy.py](policy/demo_policy/deploy.py). Its only entry point is `eval_one_episode(env_manager, policy_manager)`. The examiner configures the session, resets the environments with seeds and scores each round. The policy's `deploy.yml` contains only model settings.
 
-The policy uses lists even for one slot. It reads `get_obs(env_ids=env_ids)["observations"]` and calls `policy_manager.update_obs(observations, env_ids)`. The manager adds `env_idx` to each observation before calling `Model.update_obs(obs_list)`. Both the manager and model use `get_action(env_ids)` to return one action sequence per ID in order. The loop sends one step at a time with `take_action(actions, env_ids=env_ids)`.
+The policy uses lists even for one slot. It reads `get_obs(env_ids=env_ids)["observations"]` and calls `policy_manager.update_obs(observations, env_ids)`. The demo inherits [ModelPolicy](policy_template.py) and stores each observation by its original slot ID. `get_action(env_ids)` returns one action sequence per ID in order. The loop sends one step at a time with `take_action(actions, env_ids=env_ids)`.
 
 **Existing policy servers.** The diagram, adapter layout and model interface below describe the WebSocket workflow used by existing policies. Check each policy's README for its launcher.
 

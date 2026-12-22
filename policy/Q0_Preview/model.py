@@ -4,7 +4,7 @@ import threading
 import uuid
 from pathlib import Path
 import numpy as np
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.process_data import get_robot_action_dim_info, get_batch_size
 from .controller.backend import Backend
 from .runtime.remote_observation import clean_observation
@@ -12,7 +12,7 @@ from .runtime.episode import Episode
 from .runtime.task_context import task_step_limit
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         self.dims = get_robot_action_dim_info(model_cfg['env_cfg_type'])

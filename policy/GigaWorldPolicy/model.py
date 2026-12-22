@@ -24,7 +24,7 @@ for _path in (str(_XPL_ROOT), str(_CUR_DIR), str(_INNER_ROOT), str(_SRC_ROOT)):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import (
     build_run_dir_name,
     candidate_checkpoint_roots,
@@ -135,7 +135,7 @@ def _manual_unpack_ee(packed_state: np.ndarray, robot_action_dim_info: dict[str,
     raise ValueError(f"Unsupported arm count: {len(ee_dims)}")
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg: dict[str, Any]):
         self.model_cfg = dict(model_cfg)
         self.task_name = self.model_cfg.get("task_name") or ""

@@ -13,7 +13,7 @@ import torch
 import yaml
 from PIL import Image
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.process_data import (
     get_robot_action_dim_info,
     pack_robot_state,
@@ -74,7 +74,7 @@ def _extract_camera(observation: dict[str, Any], camera_names: list[str]) -> np.
     raise KeyError(f"Missing camera from candidates: {camera_names}")
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     """XPolicyLab adapter for the 14-D Dexora/RDT-1B policy."""
 
     def __init__(self, model_cfg):

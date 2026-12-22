@@ -30,7 +30,7 @@ def configure(assets, *, python, output, evidence, endpoint, model, framework=No
                         '{evidence}': str(Path(evidence).resolve())}
         if '{framework}' in json.dumps(package):
             framework_root = Path(framework).resolve(strict=True) if framework else Path.cwd().resolve()
-            if not (framework_root / 'model_template.py').is_file() or not (framework_root / 'client_server').is_dir():
+            if not (framework_root / 'policy_template.py').is_file() or not (framework_root / 'client_server').is_dir():
                 raise ValueError('Provide --framework pointing to the official XPolicyLab checkout')
             replacements['{framework}'] = str(framework_root)
         def expand(value):

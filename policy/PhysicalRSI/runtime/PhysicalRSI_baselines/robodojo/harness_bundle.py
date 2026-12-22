@@ -44,7 +44,7 @@ def validate(bundle: Path) -> dict:
 
 def install(checkout: str | Path, *, bundle: str | Path = DEFAULT_BUNDLE) -> Path:
     checkout = Path(checkout).resolve()
-    if not (checkout / "model_template.py").is_file():
+    if not (checkout / "policy_template.py").is_file():
         raise ValueError("Expected an XPolicyLab checkout")
     source = Path(bundle).resolve()
     validate(source)

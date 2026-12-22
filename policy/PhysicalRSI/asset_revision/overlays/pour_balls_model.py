@@ -6,7 +6,7 @@ import numpy as np,cv2
 cv2.setNumThreads(1)
 from scipy.spatial.transform import Rotation as R,Slerp
 from scipy.spatial import cKDTree
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from .perception import registration,pose,matrix,PixelOcclusion,observed_cup_fit,observed_opening_fit,opening_in_frame
 from physicalrsi_observed_geometry import Scene, Camera, GeometryUnavailable
 from .sam.sam3_http import segment_many_http
@@ -69,7 +69,7 @@ def evaluate_candidate(fits,state,folder,allow_transfer,direction,symmetry):
  score,residuals=_candidate_planner.kin.rank(plan['stages'],base,q,cKDTree(walls if len(walls) else points),fits['_support_plane'])
  return score,plan,direction,symmetry,residuals,time.perf_counter()-start
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
  def __init__(self,model_cfg):
   self.log_lock=threading.Lock();self.log_pending=[]
   self.kin=Kinematics();self.pool=ThreadPoolExecutor(max_workers=2)

@@ -9,7 +9,7 @@ from typing import Any, Iterator
 
 import numpy as np
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 
 _POLICY_DIR = Path(__file__).resolve().parent
@@ -306,7 +306,7 @@ def _gr00t_action_to_env(action: dict[str, np.ndarray], action_type: str) -> lis
     return action_list
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     def __init__(self, model_cfg: dict[str, Any]):
         self.model_cfg = model_cfg
         self.action_type = model_cfg.get("action_type", "joint")

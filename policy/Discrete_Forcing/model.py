@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 import yaml
 
-from XPolicyLab.model_template import ModelTemplate
+from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import candidate_checkpoint_roots
 from XPolicyLab.utils.process_data import get_robot_action_dim_info, unpack_robot_state
 
@@ -28,7 +28,7 @@ def _load_policy(checkpoint, model_root):
     return baseframework.from_pretrained(str(checkpoint)).to(torch.bfloat16).to("cuda").eval()
 
 
-class Model(ModelTemplate):
+class Model(ModelPolicy):
     """Published RoboTwin policy with native XPolicyLab observations and actions."""
 
     def __init__(self, model_cfg):
