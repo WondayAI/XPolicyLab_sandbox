@@ -178,7 +178,8 @@ class SandboxTools:
 
     def __init__(self, env: EnvManager, settings: Settings) -> None:
         self.env, self.settings, self.action_spec = env, settings, env.action_spec
-        self.task = env.instructions[0]
+        # A service with an older SDK gives the task only in the spec.
+        self.task = env.instructions[0] or env.task_specs[0].get("instruction", "")
         self.limit = int(env.task_specs[0]["max_steps"])
         vision = self._observe().get("vision") or {}
         self.cameras = [name for name, frame in vision.items() if "color" in frame]

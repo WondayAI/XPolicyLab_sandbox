@@ -1,5 +1,5 @@
-# Codex settings of every episode. They switch off Codex's own tools, so the
-# five dynamic tools are all the model can use.
+# Codex settings of every episode. They switch off Codex's own tools and
+# prompts, so the model gets our instructions, our five tools and the task only.
 #
 # Write one `key = value` per line with a dotted key, and comments on lines of
 # their own. Each line reaches Codex as `-c key=value`. Codex runs with
@@ -18,3 +18,6 @@ skills.bundled.enabled = false
 tools.experimental_request_user_input.enabled = false
 web_search = "disabled"
 project_doc_max_bytes = 0
+# Codex's texts about its sandbox and about its directory, shell and date.
+include_permissions_instructions = false
+include_environment_context = false

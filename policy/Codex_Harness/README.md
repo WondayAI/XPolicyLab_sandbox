@@ -97,6 +97,8 @@ Codex sees nothing else: no score, success flag, seed or simulator state.
 
 With both, the model has to be one that `codex debug models` lists. The key is only read from the environment. It is in no command line, file or record. Each episode starts a fresh Codex with a private home, so your own skills, MCP servers and settings do not affect it. [codex_config.toml](codex_config.toml) switches off Codex's shell, web search and other tools.
 
+**What the model reads.** Only this policy's instructions (`INSTRUCTIONS` in [tools.py](tools.py)), the five tools, the environment's task and the tool results. Codex's own system prompt is replaced. Its notes about its sandbox, directory and date are switched off, and so is the summary it would write when a conversation gets long. A conversation that outgrows the model's context window therefore ends in a Codex failure. This was checked on the requests that Codex 0.178.0 sends. Check them again after an update of Codex, because a new version may add texts.
+
 ## Configuration
 
 [deploy.yml](deploy.yml) holds every setting with its value and an explanation. An unknown or missing key stops the run before the first step. The examiner chooses the task, seed, step budget and sensors.

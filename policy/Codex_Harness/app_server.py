@@ -242,6 +242,9 @@ def _private_codex(
     is rewritten so that Codex offers the dynamic tools directly rather than
     through its JavaScript tool, and leaves out the tools that it enables per
     model: sub-agents, patches, tool search, messages to the user and a clock.
+    Without a context window in the entry Codex never replaces the conversation
+    by a summary, for which it would add prompts of its own. A conversation that
+    outgrows the model then fails.
     """
     codex_home, user_home = root / "codex", root / "home"
     codex_home.mkdir()
@@ -283,6 +286,9 @@ def _private_codex(
         include_skills_usage_instructions=False,
         include_apps_usage_instructions=False,
         include_plugin_usage_instructions=False,
+        context_window=None,
+        max_context_window=None,
+        auto_compact_token_limit=None,
     )
     catalog = root / "models.json"
     catalog.write_text(json.dumps({"models": models}), encoding="utf-8")
