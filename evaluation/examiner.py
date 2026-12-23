@@ -22,6 +22,7 @@ from robosandbox_api.access import issue_token, revoke_token
 from .managers import shared_label
 from .recovery import RestartSimulator, launch_dojo
 from .runner import load_config, policy_parser
+from .simulators import robodojo, robotwin
 from .trials import Trials, configure_dojo, lock_output_dir, package_version, publish_report
 from .worker import _worker_env, evaluation_interrupts, policy_worker
 
@@ -85,11 +86,10 @@ def make_environment(args):
         return DebugEnv()
 
     if args.benchmark == "RoboDojo":
-        RoboDojoEnv = _import_sdk_module("adapters.robodojo").RoboDojoEnv
-        return RoboDojoEnv(repo_root=benchmark_root(args.benchmark), device_id=0, headless=True,
-                           native_evaluation=True)
+        RoboDojoEnv = robodojo(_import_sdk_module("adapters.robodojo").RoboDojoEnv)
+        return RoboDojoEnv(repo_root=benchmark_root(args.benchmark), device_id=0, headless=True)
     if args.benchmark == "RoboTwin":
-        RoboTwinEnv = _import_sdk_module("adapters.robotwin").RoboTwinEnv
+        RoboTwinEnv = robotwin(_import_sdk_module("adapters.robotwin").RoboTwinEnv)
         stop = getattr(args, "check_stop", None)
 
         def check_stop():
@@ -332,6 +332,14 @@ def _evaluate_trials(env, args, session, stop, provider=None):
                 if twin and provider is not None and provider.consume_retry_seed() == ids[0]:
                     env.abort(reason="RoboTwin failed before the first action")
                     print(f"[ENV] Skipped RoboTwin seed {ids[0]} before first action", flush=True)
+                    continue
+                if twin and provider is not None and (rollout := provider.consume_ended_rollout()):
+                    # Like the native evaluator, keep the verdict reached before the fault.
+                    steps, success = rollout
+                    env.abort(reason="RoboTwin failed during policy execution")
+                    trials.record({"goal_success": [success], "step_counts": [steps]}, ids, [float(success)],
+                                  dojo=False, limits=limits)
+                    print(f"[ENV] RoboTwin ended seed {ids[0]} after {steps} steps, success={success}", flush=True)
                     continue
                 if dojo and provider is not None:
                     _handle_physx(provider.consume_physx_error() or {}, trials, ids)

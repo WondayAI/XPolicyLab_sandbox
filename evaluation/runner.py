@@ -7,6 +7,7 @@ import json
 import os
 import socket
 import sys
+import traceback
 from contextlib import ExitStack, closing
 from importlib import import_module
 from pathlib import Path
@@ -111,8 +112,10 @@ def main():
                 with link_session(auth=SessionAuth(**data)) as link:
                     counts = runner.run(link, seeds=seeds)
             except SandboxError as exc:
-                if channel is None or exc.code != ErrorCode.SIMULATOR_CRASHED:
+                # A session link reports every internal failure with this code.
+                if channel is None or exc.code != ErrorCode.OPERATION_FAILED:
                     raise
+                traceback.print_exc()
                 # The examiner verifies the provider's private failure record.
                 # A policy message alone can never discard a trial.
                 channel.sendall(b"R")

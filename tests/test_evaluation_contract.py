@@ -18,7 +18,7 @@ if str(SDK) not in sys.path:
 
 from demos.provider.mock_robot import DemoSourceRobotEnv
 from demos.provider.reach_target import ReachTargetEnv
-from robosandbox_api import ErrorCode, SandboxError
+from robosandbox_api import ErrorCode, SandboxError, hold_action
 from robosandbox_api.access import link_session
 from XPolicyLab.evaluation import EnvManager, examiner
 from XPolicyLab.evaluation.runner import PolicyRunner
@@ -107,7 +107,7 @@ class EvaluationContractTests(unittest.TestCase):
                 return result
 
             def _on_finish(self, *args, **kwargs):
-                return {"step_counts": [2], "dones": [True], "scores": [1.0]}
+                return dict(super()._on_finish(*args, **kwargs), step_counts=[2])
 
             def _on_get_obs(self, *args, **kwargs):
                 result = super()._on_get_obs(*args, **kwargs)
@@ -205,11 +205,10 @@ class EvaluationContractTests(unittest.TestCase):
                 result["dones"] = self._dones[:]
                 return result
 
-            def _on_take_action(self, session_id, actions, *, batch_id=None):
-                # A shared clock advances both slots. The SDK restores the full order.
-                if len(actions) != 2 or actions[0] is not None:
-                    raise AssertionError("Expected a placeholder for the inactive slot")
-                return super()._on_take_action(session_id, actions, batch_id=batch_id)
+            def _on_take_action(self, session_id, actions, *, batch_id=None, env_ids=None):
+                if len(actions) != 1 or env_ids != [1]:
+                    raise AssertionError("Expected an action for the active slot only")
+                return super()._on_take_action(session_id, actions, batch_id=batch_id, env_ids=env_ids)
 
         report = self.launch(Inactive())
         self.assertEqual((report["env_cfg_type"], report["mean_score"]), ("arx_x5", 1.0))
@@ -225,12 +224,54 @@ class EvaluationContractTests(unittest.TestCase):
                 specs = link.task_specs
                 specs[0].pop("bench_name")
                 specs[1].pop("env_cfg_type")
-                partial = SimpleNamespace(num_envs=2, active_env_ids=[0, 1], task_specs=specs)
+                partial = SimpleNamespace(num_envs=2, active_env_ids=[0, 1], task_specs=specs,
+                                          max_steps_per_env=link.max_steps_per_env)
                 manager = EnvManager(partial)
                 self.assertEqual((manager.bench_name, manager.env_cfg_type), ("MockRobot", "arx_x5"))
                 specs[0]["bench_name"] = "Elsewhere"
                 with self.assertRaisesRegex(ValueError, "bench_name"):
                     EnvManager(partial)
+
+    def test_task_specs_state_the_step_limits_of_the_session(self):
+        with DemoSourceRobotEnv() as env:
+            env.create_session(tasks="align_blocks", num_envs=2, max_steps=7)
+            env.reset()
+            with link_session(env=env) as link:
+                self.assertNotEqual(link.task_specs[0]["max_steps"], 7)
+                self.assertEqual([spec["max_steps"] for spec in EnvManager(link).task_specs], [7, 7])
+
+    def test_lost_reply_is_looked_up_without_a_second_action(self):
+        with DemoSourceRobotEnv() as provider:
+            provider.create_session(tasks="align_blocks", num_envs=1, max_steps=9)
+            provider.reset()
+            with link_session(env=provider) as link:
+                env = EnvManager(link)
+                action = hold_action(env.get_obs()["observations"][0], env.action_spec)
+                for name, actions, steps in (("take_action", [action], 1), ("take_action_chunk", [[action] * 2], 2)):
+                    before, results, send = env.step_counts[0], [], getattr(link, name)
+
+                    def lose_reply(*args, **kwargs):
+                        results.append(send(*args, **kwargs))
+                        raise SandboxError(ErrorCode.CONNECTION_LOST, "reply lost", write_state="pending",
+                                           details={"request_id": "a1"})
+
+                    with self.subTest(call=name), patch.object(link, name, lose_reply), \
+                         patch.object(link, "recover_action", side_effect=lambda _: results[0]) as recover:
+                        self.assertIs(getattr(env, name)(actions), results[0])
+                        recover.assert_called_once_with("a1")
+                        self.assertEqual((len(results), env.step_counts[0] - before), (1, steps))
+
+                for code, state, details in (
+                    (ErrorCode.CONNECTION_LOST, "pending", {}),
+                    (ErrorCode.CONNECTION_LOST, "lost", {"request_id": "a1"}),
+                    (ErrorCode.SLOT_BUSY, "pending", {"request_id": "earlier"}),
+                ):
+                    error = SandboxError(code, "no result", write_state=state, details=details)
+                    with self.subTest(code=code, state=state), patch.object(link, "take_action", side_effect=error), \
+                         patch.object(link, "recover_action") as recover:
+                        with self.assertRaises(SandboxError):
+                            env.take_action([action])
+                        recover.assert_not_called()
 
     def test_report_checkpoint_matches_runner_default(self):
         command = [sys.executable, "-m", "XPolicyLab.evaluation.runner", "--policy", "demo_policy",
@@ -279,7 +320,8 @@ class EvaluationContractTests(unittest.TestCase):
             with link_session(env=env) as link:
                 specs = link.task_specs
                 specs[1]["metadata"]["camera_spec"] = {}
-                inconsistent = SimpleNamespace(num_envs=2, active_env_ids=[0, 1], task_specs=specs)
+                inconsistent = SimpleNamespace(num_envs=2, active_env_ids=[0, 1], task_specs=specs,
+                                               max_steps_per_env=link.max_steps_per_env)
                 with self.assertRaisesRegex(ValueError, "camera_spec"):
                     EnvManager(inconsistent)
 

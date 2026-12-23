@@ -42,7 +42,11 @@ class EnvManager:
 
     def __init__(self, link: SessionLink, *, seeds=None):
         self._link = link
-        self.task_specs = link.task_specs
+        # A spec states the task's default budget. The session may set another one.
+        self.task_specs = tuple(
+            {**spec, "max_steps": limit}
+            for spec, limit in zip(link.task_specs, link.max_steps_per_env, strict=True)
+        )
         self.num_envs = link.num_envs
         # Only trusted local evaluation can opt into sharing its actual reset seeds.
         self.seeds = tuple(seeds or ())
@@ -80,7 +84,7 @@ class EnvManager:
         return self._link.step_counts
 
     def get_robot_description(self, slot=0):
-        return self._link.get_robot_description(slot)
+        return self._link.get_robot_description([slot])[0]
 
     def get_doc(self):
         return self._link.get_doc()
@@ -94,11 +98,24 @@ class EnvManager:
         decode_obs_images(result["observations"])
         return result
 
+    def _result_of(self, send, actions, env_ids):
+        """Send ``actions`` once, and ask for their result if the reply was lost."""
+        from robosandbox_api import ErrorCode, SandboxError
+
+        try:
+            return send(actions, env_ids=env_ids)
+        except SandboxError as error:
+            request_id = error.details.get("request_id")
+            # SLOT_BUSY names an earlier action. These actions were never sent.
+            if error.write_state != "pending" or request_id is None or error.code == ErrorCode.SLOT_BUSY:
+                raise
+            return self._link.recover_action(request_id)
+
     def take_action(self, actions, env_ids=None):
-        return self._link.take_action(actions, env_ids=env_ids)
+        return self._result_of(self._link.take_action, actions, env_ids)
 
     def take_action_chunk(self, action_chunks, env_ids=None):
-        return self._link.take_action_chunk(action_chunks, env_ids=env_ids)
+        return self._result_of(self._link.take_action_chunk, action_chunks, env_ids)
 
     def cancel_chunk(self, env_ids=None):
         return self._link.cancel_chunk(env_ids=env_ids)
