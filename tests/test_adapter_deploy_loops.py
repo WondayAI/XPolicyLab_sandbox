@@ -19,7 +19,7 @@ POLICIES = Path(__file__).resolve().parents[1] / "policy"
 # These use a separate runtime, agent RPCs or checkpoint-specific formats.
 # The manager-based demo loop is covered by test_sandbox_evaluation.py.
 CUSTOM_LOOPS = {
-    "demo_agent", "demo_policy", "MotuBrain2_0", "GPT_6_Astra_Direct_EEF", "JoyAI_VL", "ME_Brain_1", "Mem_0",
+    "Codex_Harness", "demo_agent", "demo_policy", "MotuBrain2_0", "GPT_6_Astra_Direct_EEF", "JoyAI_VL", "ME_Brain_1", "Mem_0",
     "PhysicalRSI", "WallX", "Meituan_Robotics_0",
 }
 SINGLE_ONLY = {

@@ -49,7 +49,8 @@ class SandboxPackagingTests(unittest.TestCase):
         source.mkdir()
         for path in [*ROOT.glob("*.py"), ROOT / "pyproject.toml", ROOT / "LICENSE"]:
             shutil.copy2(path, source)
-        for name in ("client_server", "evaluation", "utils", "policy/demo_policy", "policy/demo_agent"):
+        for name in ("client_server", "evaluation", "utils", "policy/demo_policy", "policy/demo_agent",
+                     "policy/Codex_Harness"):
             shutil.copytree(ROOT / name, source / name, ignore=shutil.ignore_patterns("__pycache__", "checkpoints"))
         shutil.copy2(ROOT / "policy/__init__.py", source / "policy")
         if (SDK / "src/robosandbox_api/__init__.py").is_file():
@@ -67,6 +68,8 @@ class SandboxPackagingTests(unittest.TestCase):
                          "policy/demo_policy/deploy.py",
                          "policy/demo_agent/agent.py",
                          "policy/demo_agent/deploy.py", "policy/demo_agent/deploy.yml",
+                         "policy/Codex_Harness/agent.py", "policy/Codex_Harness/deploy.yml",
+                         "policy/Codex_Harness/codex_config.toml", "sandbox_api.py",
                          "policy/demo_policy/deploy.yml", "utils/process_data.py",
                          "policy_template.py"):
                 self.assertIn("XPolicyLab/" + name, files)
