@@ -4,7 +4,7 @@
 
 RoboDojo SFT and evaluation policy for `arx_x5` joint control.
 
-Shared conventions — argument meanings, checkpoint naming, split-machine deployment, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
+Shared conventions — argument meanings, checkpoint naming, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
 
 ## Installation
 
@@ -80,21 +80,15 @@ Full-size CUDA training qualification for this integrated entrypoint is pending.
 
 ## Evaluation
 
-The checkpoint directory must contain `model.pt`, `config.yaml` and
-`dataset_stats.json`.
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `NUM_ENVS` to select the number of parallel slots.
 
 ```bash
-EVAL_ENV_TYPE=debug bash eval.sh RoboDojo stack_bowls "$PWD/checkpoint" \
-  arx_x5 joint 0 0 0 /path/to/env /path/to/env
-
-EVAL_ENV_TYPE=sim bash eval.sh RoboDojo stack_bowls "$PWD/checkpoint" \
-  arx_x5 joint 0 0 0 /path/to/env RoboDojo
+cd XPolicyLab/policy/Liber_0_lite
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
+  <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
 ```
 
-Repeat debug mode with `DEBUG_OBS_ENCODED=1` for encoded observations. Debug mode
-accepts an environment path as argument 10; simulation uses the simulator's
-Conda environment name. The parent workspace must contain RoboDojo `env_cfg/`;
-see the shared installation guide.
+The checkpoint must contain `model.pt`, `config.yaml` and `dataset_stats.json`. Set `LIBER0_MODEL_PATH` or `model_assets_path` for the base model assets. The policy preserves the first-frame cue and replan counter independently per slot. Noise uses `inference_seed` plus the slot’s replan count.
 
 ### Deployment configuration
 
@@ -103,34 +97,9 @@ Policy-specific settings in [deploy.yml](deploy.yml):
 | Key | Default | Meaning / override |
 | --- | --- | --- |
 | `device` | `cuda` | Uses the GPU selected by the evaluation command's `policy_gpu_id`. |
-| `model_assets_path` | `null` | Base model assets directory; the launcher requires and supplies `LIBER0_MODEL_PATH`. |
+| `model_assets_path` | `null` | Base model assets directory; can be set using `LIBER0_MODEL_PATH`. |
 | `checkpoint_path` | `null` | Optional explicit checkpoint directory, checked before `ckpt_name`. Normally leave unset and pass the directory as `ckpt_name`. |
-| `weights_file` | `model.pt` | Weight filename inside the checkpoint directory; the launcher supplies `LIBER0_WEIGHTS_FILE`, defaulting to `model.pt`. |
+| `weights_file` | `model.pt` | Weight filename inside the checkpoint directory. |
 | `replan_steps` | `16` | Number of actions returned per request; must be between 1 and the trained horizon of 32. |
 | `num_inference_steps` | `10` | Number of denoising steps per action prediction. |
-| `ws_ping_interval_s` | `null` | WebSocket keepalive interval in seconds; `null` disables periodic pings. |
-| `ws_ping_timeout_s` | `null` | WebSocket pong timeout in seconds; `null` disables the timeout. |
-
-Edit `deploy.yml` for settings without a launcher override. Launcher overrides
-take precedence over YAML values. Use absolute asset and checkpoint paths;
-relative checkpoint paths resolve against this policy directory. Retain the
-default inference settings when evaluating the released checkpoint.
-
-### Batch inference
-
-Set `eval_batch: true` in `deploy.yml` to use the same commands with batched
-observations. The default remains `false`. Image preprocessing is per item;
-the vision encoder and denoising decoder run on the combined batch, including
-different-length instructions. Batch size is determined by the active observations.
-
-Each observation must carry a unique, stable `env_idx`. The policy preserves
-each environment's first-frame cue and replan counter; outputs follow the requested
-`env_idx_list` order. The seed remains `run_seed + per_environment_replan_count`.
-`reset()` clears all state; use `reset_envs(env_idx_list)` before reusing selected
-environment IDs for new episodes (WebSocket: `call(func_name="reset_envs", obs=ids)`).
-Use one coordinating client per policy server.
-
-Batch size 1 retains the single-item inference path. Larger batches can differ
-numerically from separate BF16 calls; task success equivalence requires a separate
-simulator evaluation. Batch inference uses more working memory; no automatic
-serial fallback is applied on memory errors.
+| `inference_seed` | `0` | Initial noise seed for each slot. |

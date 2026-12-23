@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action
 from collections import deque
 import hashlib
 import importlib.util
@@ -15,11 +16,6 @@ import numpy as np
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import candidate_checkpoint_roots
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 
 _POLICY_DIR = Path(__file__).resolve().parent
 _UPSTREAM_ROOT = _POLICY_DIR / "opendm"
@@ -159,7 +155,9 @@ def _normalize_prompt(observation: dict, default_prompt: str) -> str:
 
 
 class Model(ModelPolicy):
-    """Run DM0.5-Mem inference in the XPolicyLab policy-server process."""
+    max_num_envs = None
+
+    """Run DM0.5-Mem inference in the local policy process."""
 
     def __init__(self, model_cfg: dict):
         self.model_cfg = model_cfg
@@ -170,7 +168,7 @@ class Model(ModelPolicy):
         self.env_cfg_type = str(model_cfg.get("env_cfg_type") or "arx_x5")
         if self.env_cfg_type != "arx_x5":
             raise ValueError("This checkpoint supports RoboDojo sim env_cfg_type=arx_x5 only")
-        shared_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        shared_dim_info = policy_dimensions(model_cfg)
         self.robot_action_dim_info = {
             "arm_dim": list(shared_dim_info["arm_dim"]),
             "ee_dim": list(shared_dim_info["ee_dim"]),
@@ -209,7 +207,6 @@ class Model(ModelPolicy):
         self._history_by_env: dict[Any, deque[tuple[int, int, np.ndarray]]] = {}
         self._history_sequence_by_env: dict[Any, int] = {}
         self._latest_env_idx_list: list[Any] = [0]
-        self._latest_env_idx_by_evaluation: dict[str, list[Any]] = {}
 
         print(
             f"[OpenDM] checkpoint={model_path} action_dim={self.action_dim} "
@@ -238,50 +235,6 @@ class Model(ModelPolicy):
             raise ValueError("history_action_interval must be positive")
         self.history_fps = self.runtime_fps / self.history_action_interval
         self._history_buffer_maxlen = self.history_slots + 1
-
-    @staticmethod
-    def _evaluation_id(
-        payload: dict[str, Any] | None,
-        *,
-        required: bool = False,
-    ) -> str | None:
-        if payload is None:
-            if required:
-                raise ValueError("evaluation scope is required")
-            return None
-        if not isinstance(payload, dict):
-            raise TypeError("evaluation scope must be a dict")
-        evaluation_id = payload.get("evaluation_id")
-        if evaluation_id is None:
-            if required:
-                raise ValueError("evaluation scope is missing evaluation_id")
-            return None
-        if not isinstance(evaluation_id, str) or not evaluation_id.strip():
-            raise ValueError("evaluation_id must be a non-empty string")
-        return evaluation_id
-
-    @staticmethod
-    def _state_key(env_idx: Any, evaluation_id: str | None = None) -> Any:
-        return env_idx if evaluation_id is None else (evaluation_id, env_idx)
-
-    def _set_latest_env_indices(
-        self,
-        env_idx_list: list[Any],
-        evaluation_id: str | None = None,
-    ) -> None:
-        indices = list(env_idx_list)
-        if evaluation_id is None:
-            self._latest_env_idx_list = indices
-        else:
-            self._latest_env_idx_by_evaluation[evaluation_id] = indices
-
-    def _latest_env_indices(
-        self,
-        evaluation_id: str | None = None,
-    ) -> list[Any]:
-        if evaluation_id is None:
-            return list(self._latest_env_idx_list)
-        return list(self._latest_env_idx_by_evaluation.get(evaluation_id, [0]))
 
     def _initialize_runtime(self, model_path: Path, norm_stats_path: Path) -> None:
         if str(_UPSTREAM_ROOT) not in sys.path:
@@ -344,43 +297,24 @@ class Model(ModelPolicy):
         self._robot_type = str(self.model_cfg.get("robot_type") or _DEFAULT_ROBOT_TYPE)
         self._state_desc = state_desc
 
-    def update_obs(self, obs: dict) -> None:
-        evaluation_id = self._evaluation_id(obs)
-        env_idx = obs.get("env_idx", 0)
-        if "env_idx" not in obs:
-            obs = {**obs, "env_idx": env_idx}
-        self._set_latest_env_indices([env_idx], evaluation_id)
-        self._observations[self._state_key(env_idx, evaluation_id)] = obs
-        self._append_history_observation(env_idx, obs, evaluation_id)
-
-    def update_obs_batch(self, obs_list: list[dict]) -> None:
-        evaluation_id = self._evaluation_id(obs_list[0]) if obs_list else None
-        env_idx_list = []
-        for fallback_idx, obs in enumerate(obs_list):
-            if self._evaluation_id(obs) != evaluation_id:
-                raise ValueError("all observations in a batch must share evaluation_id")
-            env_idx = obs.get("env_idx", fallback_idx)
-            if "env_idx" not in obs:
-                obs = {**obs, "env_idx": env_idx}
-            env_idx_list.append(env_idx)
-            self._observations[self._state_key(env_idx, evaluation_id)] = obs
-            self._append_history_observation(env_idx, obs, evaluation_id)
-        self._set_latest_env_indices(env_idx_list, evaluation_id)
+    def update_obs(self, obs_list, env_ids=None):
+        self._latest_env_idx_list = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        for i, obs in zip(self._latest_env_idx_list, obs_list, strict=True):
+            self._observations[i] = obs
+            self._append_history_observation(i, obs)
 
     def _append_history_observation(
         self,
         env_idx: Any,
         obs: dict,
-        evaluation_id: str | None = None,
     ) -> None:
-        state_key = self._state_key(env_idx, evaluation_id)
-        sequence = self._history_sequence_by_env.get(state_key, 0) + 1
-        self._history_sequence_by_env[state_key] = sequence
+        sequence = self._history_sequence_by_env.get(env_idx, 0) + 1
+        self._history_sequence_by_env[env_idx] = sequence
         completed_actions = sequence - 1
         if completed_actions % self.history_action_interval != 0:
             return
         history = self._history_by_env.setdefault(
-            state_key,
+            env_idx,
             deque(maxlen=self._history_buffer_maxlen),
         )
         history.append(
@@ -394,15 +328,13 @@ class Model(ModelPolicy):
     def _history_images_for(
         self,
         env_idx: Any,
-        evaluation_id: str | None = None,
     ) -> list[Any | None]:
         """Return 20 oldest-to-newest past slots, left-padded with None."""
         from PIL import Image
 
-        state_key = self._state_key(env_idx, evaluation_id)
-        retained = list(self._history_by_env.get(state_key, ()))
+        retained = list(self._history_by_env.get(env_idx, ()))
         completed_actions = max(
-            self._history_sequence_by_env.get(state_key, 0) - 1,
+            self._history_sequence_by_env.get(env_idx, 0) - 1,
             0,
         )
         frames = [frame for frame in retained if completed_actions - frame[1] >= self.history_action_interval][
@@ -412,62 +344,27 @@ class Model(ModelPolicy):
             Image.fromarray(image, mode="RGB") for _, _, image in frames
         ]
 
-    def get_action(
-        self,
-        scope: dict[str, Any] | None = None,
-    ) -> list[dict[str, np.ndarray]]:
-        evaluation_id = self._evaluation_id(scope, required=scope is not None)
-        env_idx = self._latest_env_indices(evaluation_id)[0]
-        return self._predict(self._observation_for(env_idx, evaluation_id))
+    def get_action(self, env_ids=None):
+        ids = self._latest_env_idx_list if env_ids is None else env_ids
+        chunks = [self._predict(i, self._observations[i]) for i in ids]
+        # Replan all active slots when the shortest prediction ends.
+        horizon = min(map(len, chunks))
+        return [chunk[:horizon] for chunk in chunks]
 
-    def get_action_batch(
-        self,
-        env_idx_list: dict[str, Any] | list[Any] | None = None,
-    ) -> list[list[dict[str, np.ndarray]]]:
-        request = env_idx_list
-        if isinstance(request, dict):
-            evaluation_id = self._evaluation_id(request, required=True)
-            indices = request.get("env_idx_list")
-            if indices is None:
-                indices = self._latest_env_indices(evaluation_id)
-            elif not isinstance(indices, (list, tuple)):
-                raise TypeError("env_idx_list must be a list or tuple")
-        else:
-            evaluation_id = None
-            indices = self._latest_env_indices() if request is None else request
-        return [
-            self._predict(self._observation_for(env_idx, evaluation_id))
-            for env_idx in indices
-        ]
-
-    def _observation_for(
-        self,
-        env_idx: Any,
-        evaluation_id: str | None = None,
-    ) -> dict:
-        state_key = self._state_key(env_idx, evaluation_id)
-        if state_key not in self._observations:
-            raise RuntimeError(f"No observation buffered for env_idx={env_idx!r}; call update_obs first")
-        return self._observations[state_key]
-
-    def _predict(self, observation: dict) -> list[dict[str, np.ndarray]]:
+    def _predict(self, env_idx, observation):
         from PIL import Image
 
-        evaluation_id = self._evaluation_id(observation)
-        env_idx = observation.get("env_idx", 0)
-        state = pack_robot_state(
+        state = pack_observation(
             observation,
             self.action_type,
             self.robot_action_dim_info,
-            source_type="obs",
-            state_type="state",
         ).astype(np.float32)
         payload = {"images": [
             Image.fromarray(_extract_rgb_image(observation, image_key)) for image_key in _CAMERA_CANDIDATES
         ]}
         payload.update(
             {
-                "history_images": [image for image in self._history_images_for(env_idx, evaluation_id) if image is not None],
+                "history_images": [image for image in self._history_images_for(env_idx) if image is not None],
                 "prompt": _normalize_prompt(observation, self.default_prompt),
                 "state": state,
                 "meta_data": {
@@ -486,11 +383,10 @@ class Model(ModelPolicy):
         if action_chunk.ndim != 2 or action_chunk.shape[1] != self.action_dim:
             raise ValueError(f"OpenDM returned {action_chunk.shape}; expected (horizon, {self.action_dim})")
         return [
-            unpack_robot_state(
+            unpack_action(
                 action,
                 self.action_type,
                 self.robot_action_dim_info,
-                source_type="obs",
             )
             for action in action_chunk[: self.action_steps]
         ]
@@ -499,27 +395,4 @@ class Model(ModelPolicy):
         self._observations.clear()
         self._history_by_env.clear()
         self._history_sequence_by_env.clear()
-        self._latest_env_idx_by_evaluation.clear()
         self._latest_env_idx_list = [0]
-
-    def reset_evaluation(self, scope: dict[str, Any]) -> None:
-        """Clear one OpenDM client without touching concurrent evaluations."""
-
-        evaluation_id = self._evaluation_id(scope, required=True)
-        assert evaluation_id is not None
-        self._clear_evaluation_state(evaluation_id)
-
-    def _clear_evaluation_state(self, evaluation_id: str) -> None:
-        for mapping in (
-            self._observations,
-            self._history_by_env,
-            self._history_sequence_by_env,
-        ):
-            for state_key in list(mapping):
-                if (
-                    isinstance(state_key, tuple)
-                    and len(state_key) == 2
-                    and state_key[0] == evaluation_id
-                ):
-                    del mapping[state_key]
-        self._latest_env_idx_by_evaluation.pop(evaluation_id, None)

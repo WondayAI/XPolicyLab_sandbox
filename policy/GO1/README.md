@@ -4,7 +4,7 @@
 
 `GO1` adapts the AgiBot World GO-1 policy to XPolicyLab/RoboDojo. Integration scripts live at this directory level; the vendored upstream implementation lives in `AgiBot-World/`.
 
-Shared conventions — argument meanings, checkpoint naming, split-machine deployment, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
+Shared conventions — argument meanings, checkpoint naming, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
 
 ## Installation
 
@@ -45,16 +45,16 @@ Checkpoints land in `checkpoints/<bench_name>-<ckpt_name>-<env_cfg_type>-<action
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `NUM_ENVS` to select the number of parallel slots.
+
 ```bash
 cd XPolicyLab/policy/GO1
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
   <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
 
 # Example: evaluate a trained cotrain checkpoint on stack_bowls
-bash eval.sh RoboDojo stack_bowls cotrain arx_x5 joint 0 0 0 <policy_conda_env> <eval_env_conda_env>
+bash eval.sh RoboDojo stack_bowls cotrain arx_x5 0 0 0 <policy_conda_env> <eval_env_conda_env>
 ```
-
-`EVAL_ENV_TYPE=debug` runs the offline wiring check (no simulator); leave it unset or set `EVAL_ENV_TYPE=sim` for RoboDojo simulation. For split-machine deployment via `setup_eval_policy_server.sh` / `setup_eval_env_client.sh`, follow the [Deployment Flow](../../README.md#-deployment-flow).
 
 ## Configuration
 

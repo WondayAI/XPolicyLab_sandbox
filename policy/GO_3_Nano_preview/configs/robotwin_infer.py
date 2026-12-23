@@ -1,7 +1,6 @@
 """Robotwin WAM_policy inference configuration.
 
-The evaluation server loads this module after configs/runtime.conf.
-Use eval.sh or setup_eval_policy_server.sh; paths come from environment variables.
+The policy loads this module after eval.sh exports the paths in configs/runtime.conf.
 """
 from __future__ import annotations
 from go3_nano_preview.runtime_paths import path_from_env, paths_from_env, robotwin_stats_path, inference_weight_path

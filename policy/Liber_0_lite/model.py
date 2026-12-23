@@ -1,4 +1,5 @@
 """Liber_0_lite policy adapter."""
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action
 import os
 from pathlib import Path
 import sys
@@ -9,14 +10,15 @@ import numpy as np
 import torch
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
-from XPolicyLab.utils.process_data import get_robot_action_dim_info, pack_robot_state, unpack_robot_state
 from .liber0.runtime import Policy
 
 
 def _required_path(config, key):
-    if not config.get(key):
+    variable = {"model_assets_path": "LIBER0_MODEL_PATH", "context_model_path": "LIBER0_CONTEXT_PATH"}[key]
+    value = os.environ.get(variable) or config[key]
+    if not value:
         raise ValueError(f"Missing required path: {key}")
-    path = Path(config[key]).expanduser().resolve()
+    path = Path(value).expanduser().resolve()
     if not path.exists():
         raise FileNotFoundError(path)
     return path
@@ -39,6 +41,8 @@ def _rgb(value):
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         self.action_type = self.model_cfg["action_type"]
@@ -56,10 +60,10 @@ class Model(ModelPolicy):
         assert tuple(map(int, torch.__version__.split("+")[0].split(".")[:2])) >= (2, 11)
         if self.model_cfg["device"].startswith("cuda") and not torch.cuda.is_available():
             raise RuntimeError("A CUDA device is required; CPU inference is not selected automatically.")
-        self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.action_dim = sum(self.robot_action_dim_info["arm_dim"]) + sum(self.robot_action_dim_info["ee_dim"])
-        policy_dir = Path(__file__).resolve().parent
-        checkpoint_root = resolve_checkpoint_root(self.model_cfg, policy_dir / "checkpoints")
+        policy_dir = Path(__file__).resolve().parents[1] / model_cfg["policy_name"]
+        checkpoint_root = resolve_checkpoint_root(self.model_cfg, policy_dir / "checkpoints", policy_dir=policy_dir)
         self.policy = _load_policy(self.model_cfg, checkpoint_root)
         self.model = self.policy.model
         if self.policy.robotwin_camera_layout != "four_grid_288x384":
@@ -71,12 +75,8 @@ class Model(ModelPolicy):
         self.replan_steps = int(self.model_cfg["replan_steps"])
         if not 0 < self.replan_steps <= self.policy.action_horizon:
             raise ValueError("replan_steps must be positive and no larger than the trained horizon.")
-        self.seed = int(self.model_cfg["seed"])
+        self.seed = int(self.model_cfg["inference_seed"])
         self.reset()
-
-    def update_obs(self, obs):
-        self.observation, self.instruction = self._encode_observation(obs, self.episode_cue)
-        self.episode_cue = self.observation['visual_cue_rgb']
 
     def _encode_observation(self, obs, cue):
         vision = obs["vision"]
@@ -95,26 +95,14 @@ class Model(ModelPolicy):
             "left_camera_rgb": _rgb(vision["cam_left_wrist"]["color"]),
             "right_camera_rgb": _rgb(vision["cam_right_wrist"]["color"]),
             "visual_cue_rgb": cue,
-            "joint_action_vector": np.asarray(pack_robot_state(
+            "joint_action_vector": np.asarray(pack_observation(
                 obs, self.action_type, self.robot_action_dim_info,
             ), dtype=np.float32),
         }
         return observation, instruction
 
-    def get_action(self):
-        if self.observation is None:
-            raise RuntimeError("Call update_obs after reset before requesting actions.")
-        # Only the public run seed and local replan counter determine noise.
-        actions = np.asarray(self.policy.infer_action_chunk(
-            self.observation, self.instruction, request_seed=self.seed + self.replan_index,
-        ), dtype=np.float32)
-        if actions.shape != (self.policy.action_horizon, self.action_dim) or not np.isfinite(actions).all():
-            raise ValueError(f"Invalid predicted action chunk: {actions.shape}")
-        self.replan_index += 1
-        return unpack_robot_state(actions[:self.replan_steps], self.action_type, self.robot_action_dim_info)
-
-    def update_obs_batch(self, obs_list):
-        env_ids = [int(obs['env_idx']) for obs in obs_list]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
         if not env_ids or len(set(env_ids)) != len(env_ids):
             raise ValueError('Expected nonempty observations with unique env_idx values.')
         for env_id, obs in zip(env_ids, obs_list):
@@ -125,10 +113,10 @@ class Model(ModelPolicy):
             state['cue'] = state['observation']['visual_cue_rgb']
         self._batch_order = env_ids
 
-    def get_action_batch(self, env_idx_list=None):
-        env_ids = self._batch_order if env_idx_list is None else [int(value) for value in env_idx_list]
+    def get_action(self, env_ids=None):
+        env_ids = self._batch_order if env_ids is None else [int(value) for value in env_ids]
         if not env_ids or len(set(env_ids)) != len(env_ids):
-            raise ValueError('Call update_obs_batch first and request unique env_idx values.')
+            raise ValueError('Call update_obs first and request unique env_idx values.')
         states = [self._batch[env_id] for env_id in env_ids]
         actions = np.asarray(self.policy.infer_action_batch(
             [state['observation'] for state in states],
@@ -139,18 +127,9 @@ class Model(ModelPolicy):
             raise ValueError(f'Invalid predicted batch: {actions.shape}')
         for state in states:
             state['replan_index'] += 1
-        return [unpack_robot_state(action[:self.replan_steps], self.action_type, self.robot_action_dim_info)
+        return [unpack_action(action[:self.replan_steps], self.action_type, self.robot_action_dim_info)
                 for action in actions]
 
-    def reset_envs(self, env_idx_list):
-        selected = {int(value) for value in env_idx_list}
-        self._batch = {key: value for key, value in self._batch.items() if key not in selected}
-        self._batch_order = [key for key in self._batch_order if key not in selected]
-
     def reset(self):
-        self.observation = None
-        self.instruction = None
-        self.episode_cue = None
-        self.replan_index = 0
         self._batch = {}
         self._batch_order = []

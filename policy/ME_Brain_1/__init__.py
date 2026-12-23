@@ -1,1 +1,1 @@
-"""Focus-VLWA integration for XPolicyLab."""
+from .model import Model as Policy

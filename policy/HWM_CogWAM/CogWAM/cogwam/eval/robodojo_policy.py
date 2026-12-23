@@ -1,28 +1,15 @@
-"""Checkpoint-aware tri-view-composite adapter between RoboDojo and CogWAM.
-
-This module deliberately lives in the CogWAM repository. The RoboDojo checkout
-supplies the simulator and the XPolicyLab transport only; its own
-``policy/<name>`` directory is never imported.
-
-The adapter is the stateful half of the evaluation stack: the policy server is
-stateless, so every per-environment fact (the cached action chunk, the semantic
-memory, the cached current subtask, the step counter) lives here and is cleared
-by :meth:`Model.reset` at each episode boundary.
-"""
+"""Local CogWAM inference with per-slot action chunks and semantic memory."""
 
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action
+from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 import re
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 from XPolicyLab.policy_template import ModelPolicy
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 
 # cogwam.data.composite is deliberately dependency-light (numpy/torch/PIL/
 # torchvision only) and cogwam.data.__init__ defers the dataset stack, so the
@@ -50,7 +37,7 @@ _EXPECTED_ACTION_KEYS = [
     "action.right_gripper",
 ]
 # Private carrier for the raw per-camera frames between _convert_obs and
-# update_obs_batch. Popped before the observation is cached, so it can never be
+# update_obs. Popped before the observation is cached, so it can never be
 # serialized into an inference payload. Both the stitched composite and the
 # per-camera planner stream are rebuilt from it on replan steps only.
 _VLM_SOURCE_KEY = "__vlm_source_frames"
@@ -98,25 +85,8 @@ def _append_semantic_memory(previous: Any, delta: Any, empty_value: str) -> str:
 def _decode_image(image: Any) -> np.ndarray:
     """Normalize an already-decoded RoboDojo observation to contiguous HWC uint8.
 
-    The XPolicyLab policy server decodes every observation before forwarding it,
-    so this only reshapes and casts — it never decodes. Encoded buffers are
-    rejected rather than decoded here: stored image bits come in two byte
-    formats, and only ``XPolicyLab.utils.process_data.decode_image_bit`` reads
-    the marker that tells them apart, so a hand-rolled OpenCV decode plus
-    channel swap is correct on at most one of them and silently reverses red and
-    blue on the other. See XPolicyLab's AGENTS.md, "Decoding goes through the
-    shared helpers".
+    EnvManager supplies decoded RGB arrays.
     """
-
-    if isinstance(image, (bytes, bytearray, memoryview)) or (
-        isinstance(image, np.ndarray) and image.ndim == 1
-    ):
-        raise TypeError(
-            "Received encoded image bits, but this adapter never decodes. The "
-            "XPolicyLab policy server decodes observations before forwarding "
-            "them; if you are calling this outside the server, decode with "
-            "XPolicyLab.utils.process_data.decode_image_bit first."
-        )
     image = np.asarray(image)
     if image.ndim != 3:
         raise ValueError(f"Expected HWC/CHW image, got shape {image.shape}.")
@@ -160,24 +130,6 @@ def _instruction(observation: dict[str, Any], fallback: str) -> str:
         value = value.item()
     text = str(value).strip() if value is not None else ""
     return text or fallback
-
-
-def _validate_checkpoint_selection(
-    expected_checkpoint: Any,
-    metadata: dict[str, Any],
-) -> None:
-    if not expected_checkpoint:
-        return
-    server_checkpoint = metadata.get("ckpt_path")
-    if not server_checkpoint:
-        raise RuntimeError(
-            "CogWAM server metadata omitted ckpt_path; cannot verify that client and server selected the "
-            "same checkpoint."
-        )
-    expected_path = Path(str(expected_checkpoint)).expanduser().resolve()
-    server_path = Path(str(server_checkpoint)).expanduser().resolve()
-    if server_path != expected_path:
-        raise RuntimeError(f"RoboDojo client/server checkpoint mismatch: client={expected_path}, server={server_path}.")
 
 
 def _validate_mot_runtime_contract(metadata: dict[str, Any]) -> None:
@@ -285,7 +237,8 @@ def _validate_mot_runtime_contract(metadata: dict[str, Any]) -> None:
 
 
 class Model(ModelPolicy):
-    """XPolicyLab policy facade backed by the active CogWAM websocket server."""
+    """Local CogWAM policy with per-slot event memory."""
+    max_num_envs = None
 
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
@@ -296,7 +249,7 @@ class Model(ModelPolicy):
         if not self.env_cfg_type:
             raise ValueError("The RoboDojo CogWAM adapter requires env_cfg_type.")
 
-        self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.action_dim = sum(self.robot_action_dim_info["arm_dim"]) + sum(self.robot_action_dim_info["ee_dim"])
         expected_action_dim = int(self.model_cfg.get("expected_action_dim", 14))
         # ARX X5 joint observations have a fixed 14-D proprioceptive ABI.
@@ -307,19 +260,14 @@ class Model(ModelPolicy):
                 f"checkpoint adapter expects {expected_action_dim}."
             )
 
-        from cogwam.serve.protocol import WebsocketClientPolicy
+        from cogwam.serve.policy_wrapper import PolicyServerWrapper
 
         self._build_composite = build_tri_view_composite
         self._build_per_view_images = build_per_view_images
-
-        self.client = WebsocketClientPolicy(
-            str(self.model_cfg.get("policy_server_host", "127.0.0.1")),
-            int(self.model_cfg.get("policy_server_port", 7777)),
-        )
-        metadata = self.client.get_server_metadata()
-        if not isinstance(metadata, dict):
-            raise TypeError(f"Invalid CogWAM server metadata: {metadata!r}")
-        _validate_checkpoint_selection(self.model_cfg.get("expected_checkpoint_path"), metadata)
+        directory = Path(__file__).resolve().parents[3]
+        artifact = resolve_checkpoint_root(model_cfg, directory / "checkpoints", policy_dir=directory)
+        self.model = PolicyServerWrapper(artifact_dir=str(artifact), use_bf16=True)
+        metadata = self.model.metadata
         _validate_mot_runtime_contract(metadata)
 
         # The composite geometry is a hard ABI, not an image-processing
@@ -505,11 +453,10 @@ class Model(ModelPolicy):
             _VLM_SOURCE_KEY: source_images,
         }
         if self.expects_state:
-            state = pack_robot_state(
+            state = pack_observation(
                 observation,
                 self.action_type,
                 self.robot_action_dim_info,
-                source_type="obs",
             ).astype(np.float32)
             if state.ndim == 2 and state.shape[0] == 1:
                 state = state[0]
@@ -537,15 +484,12 @@ class Model(ModelPolicy):
             raise ValueError(f"Composite size {composite.size} != expected {self.image_size}.")
         return np.asarray(composite, dtype=np.uint8).copy()
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
         if not obs_list:
-            raise ValueError("update_obs_batch received an empty observation list.")
+            raise ValueError("update_obs received an empty observation list.")
         self._latest_env_idx_list = []
-        for obs in obs_list:
-            env_idx = int(obs.get("env_idx", 0))
+        for env_idx, obs in zip(env_ids, obs_list, strict=True):
             self._latest_env_idx_list.append(env_idx)
             converted = self._convert_obs(obs)
             source = converted.pop(_VLM_SOURCE_KEY)
@@ -622,10 +566,7 @@ class Model(ModelPolicy):
                 prefix_attention_schedule=self.rtc_prefix_attention_schedule,
                 max_guidance_weight=self.rtc_max_guidance_weight,
             )
-        response = self.client.predict_action(payload)
-        if not response.get("ok", False):
-            raise RuntimeError(f"CogWAM inference failed: {response.get('error', response)}")
-        response_data = response["data"]
+        response_data = self.model.predict_action(**payload)
         chunks = np.asarray(response_data["actions"], dtype=np.float32)
         expected = (len(env_idx_list), self.action_chunk_size, self.action_dim)
         if chunks.shape != expected:
@@ -718,13 +659,10 @@ class Model(ModelPolicy):
                     )
         return {env_idx: np.asarray(chunks[position], dtype=np.float32) for position, env_idx in enumerate(env_idx_list)}
 
-    def get_action(self):
-        return self.get_action_batch([self._latest_env_idx_list[0]])[0]
-
-    def get_action_batch(self, env_idx_list=None):
-        env_idx_list = [int(env_idx) for env_idx in (env_idx_list or self._latest_env_idx_list)]
+    def get_action(self, env_ids=None):
+        env_ids = [int(env_idx) for env_idx in (env_ids or self._latest_env_idx_list)]
         replan_envs = []
-        for env_idx in env_idx_list:
+        for env_idx in env_ids:
             step = self.step_by_env.get(env_idx, 0)
             if env_idx not in self.action_chunks_by_env or step % self.replan_interval == 0:
                 replan_envs.append(env_idx)
@@ -732,7 +670,7 @@ class Model(ModelPolicy):
             self.action_chunks_by_env.update(self._infer_chunks(replan_envs))
 
         actions = []
-        for env_idx in env_idx_list:
+        for env_idx in env_ids:
             step = self.step_by_env.get(env_idx, 0)
             # Only the first ``replan_interval`` actions of each freshly
             # predicted chunk are ever executed; the remaining tail is the RTC
@@ -742,11 +680,10 @@ class Model(ModelPolicy):
             self.step_by_env[env_idx] = step + 1
             actions.append(
                 [
-                    unpack_robot_state(
+                    unpack_action(
                         action,
                         self.action_type,
                         self.robot_action_dim_info,
-                        source_type="obs",
                     )
                 ]
             )

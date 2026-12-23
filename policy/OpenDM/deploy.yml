@@ -1,15 +1,7 @@
 policy_name: OpenDM
-protocol: ws
-host: localhost
-port: null
-bench_name: null
-task_name: null
 ckpt_name: DM05-MEM-Robodojo-Sim
-env_cfg_type: null
-seed: null
 action_type: joint
-gpu_id: null
-eval_batch: false
+checkpoint_seed: 0
 
 # DM0.5-Mem RoboDojo sim inference contract.
 model_path: null

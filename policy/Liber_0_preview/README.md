@@ -4,7 +4,7 @@
 
 RoboDojo SFT and evaluation policy for `arx_x5` joint control.
 
-Shared conventions — argument meanings, checkpoint naming, split-machine deployment, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
+Shared conventions — argument meanings, checkpoint naming, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
 
 ## Installation
 
@@ -66,14 +66,15 @@ Full-size CUDA training qualification for this integrated entrypoint is pending.
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. This adapter requires `NUM_ENVS=1`.
+
 ```bash
-EVAL_ENV_TYPE=debug bash eval.sh RoboDojo stack_bowls "$PWD/checkpoint" \
-  arx_x5 joint 0 0 0 /path/to/env /path/to/env
-EVAL_ENV_TYPE=sim bash eval.sh RoboDojo stack_bowls "$PWD/checkpoint" \
-  arx_x5 joint 0 0 0 /path/to/env RoboDojo
+cd XPolicyLab/policy/Liber_0_preview
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
+  <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
 ```
 
-The checkpoint directory contains `model.pt`, `config.yaml` and `dataset_stats.json`. RoboDojo simulator/assets and sibling `env_cfg/` are separate dependencies. Keep `eval_batch: false`; batched evaluation is not supported. Use `DEBUG_OBS_ENCODED=1` to test encoded observations.
+The checkpoint must contain `model.pt`, `config.yaml` and `dataset_stats.json`. Set `LIBER0_MODEL_PATH` or `model_assets_path` for the base model assets. Set `LIBER0_CONTEXT_PATH` or `context_model_path` for the context model.
 
 ### Deployment configuration
 
@@ -82,16 +83,10 @@ Policy-specific settings in [deploy.yml](deploy.yml):
 | Key | Default | Meaning / override |
 | --- | --- | --- |
 | `device` | `cuda` | Uses the GPU selected by the evaluation command's `policy_gpu_id`. |
-| `model_assets_path` | `null` | Base model assets directory; the launcher requires and supplies `LIBER0_MODEL_PATH`. |
+| `model_assets_path` | `null` | Base model assets directory; can be set using `LIBER0_MODEL_PATH`. |
 | `checkpoint_path` | `null` | Optional explicit checkpoint directory, checked before `ckpt_name`. Normally leave unset and pass the directory as `ckpt_name`. |
-| `weights_file` | `model.pt` | Weight filename inside the checkpoint directory; the launcher supplies `LIBER0_WEIGHTS_FILE`, defaulting to `model.pt`. |
+| `weights_file` | `model.pt` | Weight filename inside the checkpoint directory. |
 | `replan_steps` | `16` | Number of actions returned per request; must be between 1 and the trained horizon of 32. |
 | `num_inference_steps` | `10` | Number of denoising steps per action prediction. |
-| `ws_ping_interval_s` | `null` | WebSocket keepalive interval in seconds; `null` disables periodic pings. |
-| `ws_ping_timeout_s` | `null` | WebSocket pong timeout in seconds; `null` disables the timeout. |
-| `context_model_path` | `null` | Additional model assets under `checkpoint/context`; the launcher requires and supplies `LIBER0_CONTEXT_PATH`. |
-
-Edit `deploy.yml` for settings without a launcher override. Launcher overrides
-take precedence over YAML values. Use absolute asset and checkpoint paths;
-relative checkpoint paths resolve against this policy directory. Retain the
-default inference settings when evaluating the released checkpoint.
+| `context_model_path` | `null` | Additional model assets under `checkpoint/context`; can be set using `LIBER0_CONTEXT_PATH`. |
+| `inference_seed` | `0` | Initial noise seed for each slot. |

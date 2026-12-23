@@ -18,7 +18,8 @@ import numpy as np
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.action_chunks import validate_action_prediction
-from XPolicyLab.utils.process_data import unpack_robot_state
+from XPolicyLab.utils.policy_io import unpack_action
+from robosandbox_api import SandboxError
 
 
 POLICY = Path(__file__).resolve().parents[1] / "policy" / "Mem_0"
@@ -42,7 +43,7 @@ class Mem0ActionValidationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         helpers = POLICY / "Mem_0" / "scripts" / "tools_for_deploy"
-        namespace = dict(np=np, unpack_robot_state=unpack_robot_state,
+        namespace = dict(np=np, unpack_action=unpack_action,
                          validate_action_prediction=validate_action_prediction,
                          ARM_NORM_DIMS=14, TMP_VISUAL="unused-test-media", cprint=lambda *args: None)
         namespace.update(runpy.run_path(str(helpers / "layout_utils.py")))
@@ -100,7 +101,7 @@ class Mem0ActionValidationTests(unittest.TestCase):
         for actual_step, expected_step in zip(actual, expected):
             self.assertEqual(set(actual_step), set(expected_step))
             for key in expected_step:
-                np.testing.assert_array_equal(actual_step[key], expected_step[key])
+                np.testing.assert_array_equal(actual_step[key]["joint_state"], expected_step[key]["joint_state"])
 
     def test_valid_predictions_preserve_upstream_smoothing_and_postprocessing(self):
         for batched, horizon, dtype, norm_way in itertools.product(
@@ -123,8 +124,6 @@ class Mem0ActionValidationTests(unittest.TestCase):
                                           baseline.agent._time_action_history)
                 self.assertEqual(model.agent.iter, 4)
                 self.assertEqual(model._steps_in_chunk, 3)
-                # The compatibility RPC still returns the full prediction.
-                self.assert_chunks_equal(model.get_action(), baseline._postprocess_chunk(prediction))
 
     def test_malformed_predictions_do_not_modify_action_history_or_queue(self):
         good = np.zeros((1, 3, 16), np.float32)
@@ -155,18 +154,6 @@ class Mem0ActionValidationTests(unittest.TestCase):
                 self.assertEqual((model.agent.iter, model.agent.stage, model.agent.action_count), (4, 1, 1))
                 self.assert_history_equal(model.agent._time_action_history, history)
 
-    def test_compatibility_rpc_keeps_short_predictions_independent_of_macro_horizon(self):
-        for shape in ((16,), (1, 16), (2, 16), (1, 2, 16)):
-            with self.subTest(shape=shape):
-                prediction = np.arange(np.prod(shape), dtype=np.float32).reshape(shape) / 100
-                model = self.make_model({"normalized_actions": prediction})
-                model.agent.action_horizon = model.agent.action_strip = 30
-                expected = model._postprocess_chunk(prediction[0] if prediction.ndim == 3 else prediction)
-                history = copy.deepcopy(model.agent._time_action_history)
-                self.assert_chunks_equal(model.get_action(), expected)
-                self.assert_history_equal(model.agent._time_action_history, history)
-                self.assertEqual(model._chunk_queue, [])
-
     def test_single_step_prediction_keeps_original_layout_and_values(self):
         for shape in ((16,), (1, 16), (1, 1, 16)):
             with self.subTest(shape=shape):
@@ -186,18 +173,19 @@ class Mem0ActionValidationTests(unittest.TestCase):
                 self.assert_history_equal(model.agent._time_action_history, baseline.agent._time_action_history)
 
     def test_deploy_rejects_invalid_postprocessed_actions_before_execution(self):
-        good = unpack_robot_state(np.zeros(14), "joint", {"arm_dim": [6, 6], "ee_dim": [1, 1]})
-        for bad in (dict(good, left_arm_joint_state=[np.nan] * 6),
-                    dict(good, right_ee_joint_state=[np.inf]),
-                    dict(good, left_arm_joint_state=[0.])):
-            with self.subTest(bad=bad):
+        good = unpack_action(np.zeros(14), "joint", {"arm_dim": [6, 6], "ee_dim": [1, 1]})
+        spec = {part: {"joint_state": {"shape": [len(fields["joint_state"])]}} for part, fields in good.items()}
+        for part, value in (("left_arm", [np.nan] * 6), ("right_ee", [np.inf]), ("left_arm", [0.])):
+            with self.subTest(part=part, value=value):
                 env = SimpleNamespace(
-                    get_obs=lambda: {}, is_episode_end=lambda: False, take_action=Mock(),
-                    robot_action_dim_info={"arm_dim": [6, 6], "ee_dim": [1, 1]}, action_type="joint",
+                    case_metadata=lambda: {}, active_env_ids=[0], step_counts=[0], is_done=False,
+                    get_obs=lambda env_ids: dict(observations=[{}], step_counts=[0], dones=[False]),
+                    action_spec=spec, bench_name="RoboDojo", take_action=Mock(),
                 )
-                client = SimpleNamespace(call=lambda func_name, obs=None: bad if func_name == "step" else None)
-                with self.assertRaises(ValueError):
-                    self.deploy["eval_one_episode"](env, client)
+                policy = Mock()
+                policy.get_action.return_value = [[{**good, part: {"joint_state": value}}]]
+                with self.assertRaises(SandboxError):
+                    self.deploy["eval_one_episode"](env, policy)
                 env.take_action.assert_not_called()
 
     def test_execution_horizon_and_model_dimension_are_checked_before_accumulation(self):
@@ -215,15 +203,9 @@ class Mem0ActionValidationTests(unittest.TestCase):
     def test_empty_prediction_cannot_turn_into_executed_zero_actions(self):
         model = self.make_model({"normalized_actions": np.zeros((1, 0, 16))})
         history = copy.deepcopy(model.agent._time_action_history)
-        env = SimpleNamespace(get_obs=lambda: {}, is_episode_end=lambda: False, take_action=Mock())
-
-        def call(func_name, obs=None):
-            if func_name == "step":
-                return model.step(obs)
-
+        model.observation = {}
         with self.assertRaises(ValueError):
-            self.deploy["eval_one_episode"](env, SimpleNamespace(call=call))
-        env.take_action.assert_not_called()
+            model.get_action([0])
         model.agent.get_action.assert_called_once()
         self.assertEqual(model.agent.iter, 4)
         self.assert_history_equal(model.agent._time_action_history, history)
@@ -241,13 +223,11 @@ class Mem0ActionValidationTests(unittest.TestCase):
         model.agent.get_action.assert_not_called()
         self.assertEqual(model.agent.iter, 7)  # Only the previously executed chunk advances.
 
-        action = {"left_arm_joint_state": np.zeros(6)}
-        replies = iter((None, action))
-        env = SimpleNamespace(get_obs=lambda: {}, take_action=Mock())
-        env.is_episode_end = lambda: env.take_action.call_count == 1
-        client = SimpleNamespace(call=lambda func_name, obs=None: next(replies) if func_name == "step" else None)
-        self.deploy["eval_one_episode"](env, client)
-        env.take_action.assert_called_once_with(action)
+        action = {"left_arm": {"joint_state": np.zeros(6)}}
+        model.observation = {}
+        model.step = Mock(side_effect=[None, action])
+        self.assertEqual(model.get_action([0]), [[action]])
+        self.assertEqual(model.step.call_count, 2)
 
     def test_two_stages_keep_action_order_smoothing_and_iteration(self):
         first = np.arange(48, dtype=np.float32).reshape(1, 3, 16) / 100

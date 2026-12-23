@@ -1,84 +1,102 @@
-"""MR0 uses a dense custom RPC and must validate the full reply before stepping."""
+"""Exercise MR0's per-step teacher memory without loading neural weights."""
+from pathlib import Path
+import sys
 import unittest
+from unittest.mock import Mock, patch
 
 import numpy as np
+from robosandbox_api import SandboxError
 
-from XPolicyLab.policy.Meituan_Robotics_0 import deploy
-from XPolicyLab.utils.process_data import encode_image_bit
+from XPolicyLab.policy.Meituan_Robotics_0 import Policy, deploy
+from XPolicyLab.utils.policy_io import unpack_action
+
+SOURCE = Path(__file__).resolve().parents[1] / 'policy/Meituan_Robotics_0/source_starvla'
+DIMS = {'arm_dim': [6, 6], 'ee_dim': [1, 1]}
 
 
 class Environment:
-    action_type = 'joint'
-    robot_action_dim_info = {'arm_dim': [1], 'ee_dim': [1]}
+    bench_name = 'RoboDojo'
+    action_spec = {part: {'joint_state': {'shape': [width]}} for part, width in
+                   [('left_arm', 6), ('left_ee', 1), ('right_arm', 6), ('right_ee', 1)]}
 
-    def __init__(self, encoded=False):
-        image = np.zeros((480, 640, 3), dtype=np.uint8)
-        self.image = encode_image_bit(image) if encoded else image
-        self.frames = {2: 0, 7: 0}
-        self.ends = {2: 3, 7: 33}
+    def __init__(self):
+        self.step_counts = [0, 0]
+        self.ends = [3, 33]
 
-    def get_obs(self, index=7):
-        return dict(env_idx=index, state={}, instruction='stack bowls',
-                    vision={c: {'color': self.image} for c in deploy.CAMERAS})
+    def case_metadata(self):
+        return {}
 
-    def get_obs_batch(self, indices):
-        return [self.get_obs(i) for i in indices]
+    @property
+    def active_env_ids(self):
+        return [i for i in (0, 1) if self.step_counts[i] < self.ends[i]]
 
-    def get_running_env_idx_list(self):
-        return [i for i in self.frames if self.frames[i] < self.ends[i]]
+    @property
+    def is_done(self):
+        return self.step_counts == self.ends
 
-    def is_episode_end(self):
-        return not self.get_running_env_idx_list()
+    def get_obs(self, env_ids):
+        observations = []
+        for i in env_ids:
+            image = np.full((480, 640, 3), self.step_counts[i], dtype=np.uint8)
+            obs = dict(state=unpack_action(np.zeros(14), 'joint', DIMS), instruction=str(i),
+                       vision={c: {'color': image} for c in ('cam_head', 'cam_left_wrist', 'cam_right_wrist')})
+            observations.append(obs)
+        return dict(observations=observations, step_counts=[self.step_counts[i] for i in env_ids],
+                    dones=[False] * len(env_ids))
 
-    def take_action(self, action):
-        self.frames[7] += 1
-
-    def take_action_batch(self, actions, indices):
-        assert len(actions) == len(indices)
-        for i in indices:
-            self.frames[i] += 1
-
-
-class HistoryClient:
-    def __init__(self, bad=False):
-        self.requests = []
-        self.bad = bad
-
-    def call(self, func_name, obs=None):
-        if func_name == 'reset':
-            return
-        assert func_name == 'predict_lam'
-        if isinstance(obs, list):
-            return [self.response(item) for item in obs]
-        return self.response(obs)
-
-    def response(self, obs):
-        request = obs['lam_request']
-        state, frame = request['state'], request['frame_index']
-        self.requests.append((obs['env_idx'], frame))
-        ends = range(max(4, state['through_frame'] + 1), frame + 1)
-        state = deploy.advance_state(state, frame, np.zeros((len(ends), 32), dtype=np.float32))
-        actions = [dict(arm_joint_state=[1.0], ee_joint_state=[0.0]) for _ in range(deploy.HORIZON)]
-        if self.bad and obs['env_idx'] == 7:
-            actions[-1]['arm_joint_state'] = [np.nan]
-        return dict(schema=deploy.SCHEMA, episode_id=request['episode_id'], env_idx=obs['env_idx'],
-                    frame_index=frame, state=state, actions=actions)
+    def take_action(self, actions, env_ids):
+        for i, action in zip(env_ids, actions, strict=True):
+            assert action['left_arm']['joint_state'][0] == i
+            self.step_counts[i] += 1
+        return {'executed': [i in env_ids for i in (0, 1)]}
 
 
 class HistoryDeploymentTests(unittest.TestCase):
+    def setUp(self):
+        source_path = patch.object(sys, 'path', [str(SOURCE), *sys.path])
+        source_path.start()
+        self.addCleanup(source_path.stop)
+        resize = patch("starVLA.memory_inputs.prepare_history_images", side_effect=lambda images, *args: images)
+        resize.start()
+        self.addCleanup(resize.stop)
+        self.env = Environment()
+        self.policy = Policy.__new__(Policy)
+        self.policy.data_config = {'visual_history': {'enabled': True, 'sample_fps': 0}}
+        self.policy.action_type = 'joint'
+        self.policy.action_dim = 14
+        self.policy.robot_action_dim_info = DIMS
+        self.policy.state_stats = dict(q01=np.zeros(14), q99=np.ones(14))
+        self.policy.execute_horizon = 16
+        self.policy.teacher = Mock()
+        self.policy.teacher.encode.side_effect = lambda pairs: np.zeros((len(pairs), 32), np.float32)
+        self.requests = []
+        self.policy._predict_examples = self.predict
+
+    def predict(self, examples):
+        chunks = []
+        for example in examples:
+            index = int(example['lang'])
+            frame = example['image_metas'][-1]['frame_idx']
+            self.requests.append((index, frame))
+            self.assertEqual(len(example['lam_memory']['features']), frame // 25)
+            chunks.append(unpack_action(np.full((16, 14), index, float), 'joint', DIMS))
+        return chunks
+
     def test_partial_batch_completion_and_dense_history(self):
-        for encoded in (False, True):
-            with self.subTest(encoded=encoded):
-                env, client = Environment(encoded), HistoryClient()
-                deploy.eval_one_episode_batch(env, client)
-                self.assertEqual(env.frames, env.ends)
-                self.assertEqual(client.requests, [(2, 0), (7, 0), (7, 16), (7, 32)])
+        deploy.eval_one_episode(self.env, self.policy)
+        self.assertEqual(self.env.step_counts, self.env.ends)
+        self.assertEqual(self.requests, [(0, 0), (1, 0), (1, 16), (1, 32)])
+        self.assertEqual([len(call.args[0]) for call in self.policy.teacher.encode.call_args_list], [13, 16])
+        self.policy.reset()
+        self.assertFalse(self.policy.memory_by_env)
 
     def test_invalid_last_action_rejected_before_first_step(self):
-        for single in (True, False):
-            with self.subTest(single=single):
-                env = Environment()
-                loop = deploy.eval_one_episode if single else deploy.eval_one_episode_batch
-                with self.assertRaises(ValueError):
-                    loop(env, HistoryClient(bad=True))
-                self.assertEqual(env.frames, {2: 0, 7: 0})
+        def invalid(examples):
+            chunks = self.predict(examples)
+            chunks[-1][-1]['left_arm']['joint_state'][0] = np.nan
+            return chunks
+
+        self.policy._predict_examples = invalid
+        with self.assertRaises(SandboxError):
+            deploy.eval_one_episode(self.env, self.policy)
+        self.assertEqual(self.env.step_counts, [0, 0])

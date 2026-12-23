@@ -6,7 +6,7 @@ RoboDojo policy for supervised fine-tuning and evaluation using Qwen3.5-4B and M
 
 The policy network is in `source_starvla/`; the frozen CD-LAM network is in `source_cdlam/`.
 
-Shared conventions — argument meanings, checkpoint naming, split-machine deployment, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
+Shared conventions — argument meanings, checkpoint naming, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
 
 ## Installation
 
@@ -52,7 +52,7 @@ follows the [upstream MR0 action head](https://github.com/Meituan-Robotics/Meitu
 # From policy/Meituan_Robotics_0 with the same asset root as above
 bash train.sh RoboDojo bowls_sft arx_x5 joint 0 0 --steps 1000 --batch-size 1 --lr 1e-5
 # Evaluate the fine-tuned weights using the training label and seed
-bash eval.sh RoboDojo stack_bowls bowls_sft arx_x5 joint 0 0 1 meituan_robotics_0 robodojo
+bash eval.sh RoboDojo stack_bowls bowls_sft arx_x5 0 0 1 meituan_robotics_0 robodojo
 ```
 
 Use a comma-separated GPU list for single-node distributed training. Each GPU holds one
@@ -89,17 +89,14 @@ Retain `HF_COMMIT` with evaluation results and reuse it for subsequent downloads
 
 ## Evaluation
 
-Place this directory at `XPolicyLab/policy/Meituan_Robotics_0` inside a complete official RoboDojo workspace. Its `env_cfg/` and `scripts/eval_policy.sh` must be alongside `XPolicyLab/` in the parent directory; RoboDojo simulator Assets must already be installed. Use the official XPolicyLab shared layer with RGB-marked JPEG support (validated reference: `6baccd57ff958570d0db1588370289ee36c8bb70`). Pass existing policy and simulator environments to the launcher:
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `NUM_ENVS` to select the number of parallel slots.
+
+The released checkpoint needs three 640×480 RGB cameras at 25 Hz. Every control step updates per-slot CD-LAM memory. The policy executes 16 actions per prediction.
 
 ```bash
-EVAL_ENV_TYPE=sim bash policy/Meituan_Robotics_0/eval.sh \
-  RoboDojo stack_bowls mr0 arx_x5 joint 0 \
-  0 1 meituan_robotics_0 robodojo
+cd XPolicyLab/policy/Meituan_Robotics_0
+bash eval.sh RoboDojo stack_bowls mr0 arx_x5 0 0 1 meituan_robotics_0 robodojo
 ```
-
-Supported settings: `bench_name=RoboDojo`, `env_cfg_type=arx_x5`, `action_type=joint`. Replace `meituan_robotics_0` and `robodojo` with the actual policy and simulator environments. The environment arguments accept a conda name, environment directory or Python executable; the example selects policy GPU 0 and simulator GPU 1, which can also be adjusted. Use `EVAL_ENV_TYPE=debug` for the official debug client.
-
-Simulation uses the native task budget by default. Set `EVAL_EPISODES=1` for one episode; an explicit `EVAL_NUM` takes precedence, and `EVAL_NUM=native` restores the native budget.
 
 ## Results
 
@@ -193,6 +190,6 @@ The 54 native task variants are aggregated into 42 official tasks. Generalizatio
 
 Environment variables take precedence over YAML values. Images are 640×480 RGB, ordered head, left wrist, right wrist. State/action order is left arm 6, left gripper 1, right arm 6, right gripper 1.
 
-`deploy.py` collects every 25 Hz observation between action requests to supply causal history. The model uses ten Euler steps, an outer BF16 context and an FP32 action head. Episode reset clears memory without reseeding. Preserve this behavior when integrating another client.
+`Model.update_obs` collects every 25 Hz observation between action requests to supply causal history. The model uses ten Euler steps, an outer BF16 context and an FP32 action head. Episode reset clears memory without reseeding. Preserve this behavior when integrating another client.
 
 Upstream licenses are retained in `LICENSE`, `source_starvla/LICENSE` and `source_cdlam/LICENSE`.

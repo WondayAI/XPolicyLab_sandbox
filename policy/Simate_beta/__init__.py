@@ -1,1 +1,1 @@
-"""Simate_beta eval-only integration."""
+from .model import Model as Policy

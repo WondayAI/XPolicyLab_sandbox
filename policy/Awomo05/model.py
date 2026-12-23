@@ -3,10 +3,10 @@
 
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action
 from collections import deque
 import fcntl
 import hashlib
-import json
 import logging
 import os
 from pathlib import Path
@@ -20,7 +20,6 @@ from PIL import Image
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import candidate_checkpoint_roots
-from XPolicyLab.utils.process_data import get_robot_action_dim_info, pack_robot_state, unpack_robot_state
 from .runtime import ACTIVE, InferenceRuntime, bundled_module, validate_contract
 
 LOG = logging.getLogger(__name__)
@@ -61,7 +60,7 @@ def _decode_text(value: Any, fallback: str = "") -> str:
 
 
 def _extract_rgb(vision: dict, aliases: tuple[str, ...]) -> np.ndarray:
-    """HWC uint8 RGB images are already decoded by the policy server."""
+    """HWC uint8 RGB images are already decoded by EnvManager."""
     image = None
     for key in aliases:
         cam = vision.get(key)
@@ -186,8 +185,7 @@ def stage_bundle(source, local_dir, enabled=True):
 
 
 class Model(ModelPolicy):
-    def get_action(self):
-        return self.get_action_batch([self._latest_env_idx_list[0]])[0]
+    max_num_envs = None
 
     def _build_history(self, state: _EnvState):
         if self.history_grid is None:
@@ -224,7 +222,7 @@ class Model(ModelPolicy):
             raise ValueError("Prepared Awomo supports absolute joint control only")
         self.action_type = "joint"
         self.env_cfg_type = model_cfg["env_cfg_type"]
-        self.robot_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_info = policy_dimensions(model_cfg)
         self.expected_action_dim = sum(self.robot_info["arm_dim"]) + sum(self.robot_info["ee_dim"])
         if self.expected_action_dim != 14 or self.env_cfg_type != "arx_x5":
             raise ValueError("This checkpoint's joint mapping supports arx_x5 only")
@@ -251,7 +249,7 @@ class Model(ModelPolicy):
         self.sigma_shift = float(config["scheduler"]["shift"])
         if model_cfg.get("sigma_shift") is not None and float(model_cfg["sigma_shift"]) != self.sigma_shift:
             raise ValueError("Do not override the checkpoint shift")
-        self.seed = int(model_cfg.get("seed") or 0)
+        self.seed = int(model_cfg.get("inference_seed") or 0)
         self.rand_device = str(model_cfg.get("rand_device") or "cpu")
         self.max_env_batch_size = int(model_cfg.get("max_env_batch_size") or 10)
         if self.max_env_batch_size <= 0 or self.num_inference_steps <= 0:
@@ -290,19 +288,13 @@ class Model(ModelPolicy):
                  self.ckpt_path, self.input_color_order, self.action_horizon, self.replan_steps,
                  self.num_inference_steps, "serial" if self.dit_serial else "batch")
 
-    def reset(self, env_idx=None):
-        if env_idx is None:
-            self._envs.clear()
-            self._latest_env_idx_list = []
-        else:
-            self._envs.pop(int(env_idx), None)
-            self._latest_env_idx_list = [i for i in self._latest_env_idx_list if i != int(env_idx)]
+    def reset(self):
+        self._envs.clear()
+        self._latest_env_idx_list = []
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
-        ids = [int(obs.get("env_idx", i)) for i, obs in enumerate(obs_list)]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        ids = env_ids
         if len(set(ids)) != len(ids):
             raise ValueError("Duplicate environment indices in observation batch")
         self._latest_env_idx_list = ids
@@ -319,7 +311,7 @@ class Model(ModelPolicy):
             state.step += 1
 
     def _proprio(self, obs):
-        raw = np.asarray(pack_robot_state(obs, "joint", self.robot_info, source_type="obs"), dtype=np.float32)
+        raw = np.asarray(pack_observation(obs, "joint", self.robot_info), dtype=np.float32)
         if raw.shape != (14,) or not np.isfinite(raw).all():
             raise ValueError("Expected fourteen finite robot state values")
         compact = self.normalizer.forward({"state": {"default": torch.from_numpy(raw).unsqueeze(0)}})["state"]["default"]
@@ -352,8 +344,8 @@ class Model(ModelPolicy):
                     action_horizon=self.action_horizon, num_inference_steps=self.num_inference_steps,
                     sigma_shift=self.sigma_shift, seed=self.seed, rand_device=self.rand_device)
 
-    def get_action_batch(self, env_idx_list=None):
-        indices = self._latest_env_idx_list if env_idx_list is None else [int(i) for i in env_idx_list]
+    def get_action(self, env_ids=None):
+        indices = self._latest_env_idx_list if env_ids is None else [int(i) for i in env_ids]
         if len(set(indices)) != len(indices):
             raise ValueError("Duplicate environment indices in action request")
         results = []
@@ -367,6 +359,5 @@ class Model(ModelPolicy):
                 actions = self._denormalize(output["action"])
                 if actions.shape != (self.action_horizon, 14) or not np.isfinite(actions).all():
                     raise FloatingPointError("Invalid physical action output")
-                results.append([unpack_robot_state(np.asarray(a, dtype=np.float32), "joint", self.robot_info,
-                                                   source_type="obs") for a in actions[:self.replan_steps]])
+                results.append([unpack_action(np.asarray(a, dtype=np.float32), "joint", self.robot_info) for a in actions[:self.replan_steps]])
         return results

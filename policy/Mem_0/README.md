@@ -4,7 +4,7 @@
 
 `Mem_0` adapts the Mem-0 policy to XPolicyLab/RoboDojo. It pairs a Qwen3-VL-2B execution module with a Qwen3-VL-8B planning module: single-stage tasks use task type `M1` (execution only), multi-stage tasks use `Mn` (planning + execution, with planning served via vLLM at eval). Integration scripts live at this directory level; the vendored upstream implementation lives in `Mem_0/`.
 
-Shared conventions — argument meanings, checkpoint naming, split-machine deployment, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
+Shared conventions — argument meanings, checkpoint naming, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
 
 ## Installation
 
@@ -54,30 +54,22 @@ Checkpoints follow the `checkpoints/<bench_name>-<ckpt_name>-<env_cfg_type>-<act
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. This adapter requires `NUM_ENVS=1`.
+
 ```bash
 cd XPolicyLab/policy/Mem_0
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
-  <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env> [planning_gpu_ids]
-
-# Example: evaluate a trained cotrain checkpoint on stack_bowls
-bash eval.sh RoboDojo stack_bowls RoboDojo-cotrain-arx_x5-joint-0 arx_x5 joint 0 0 0 <policy_conda_env> <eval_env_conda_env>
-
-# Example: Mn eval with auto-started vLLM planning server on GPUs 4-7
-bash eval.sh RoboDojo cover_blocks cover_blocks arx_x5 joint 0 0 0 mem0 XPolicyLab 4,5,6,7
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
+  <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
 ```
 
-The optional 11th argument `planning_gpu_ids` (comma-separated) auto-starts the vLLM planning server for Mn tasks; omit it for M1 or when `VLLM_URL` is already set.
-
-`EVAL_ENV_TYPE=debug` runs the offline wiring check (no simulator); leave it unset or set `EVAL_ENV_TYPE=sim` for RoboDojo simulation. For split-machine deployment via `setup_eval_policy_server.sh` / `setup_eval_env_client.sh`, follow the [Deployment Flow](../../README.md#-deployment-flow).
+For Mn tasks start the planner with `setup_eval_planning_server.sh` and set `VLLM_URL` or `vllm_url` before launching evaluation. M1 only needs the local execution model. Set `state_stats_path` when passing an absolute checkpoint path.
 
 ## Configuration
 
 `deploy.yml` keys to check before evaluation: `action_dim`, `device`, `image_size`, `norm_way`, `task_type`, `execution_ckpt`, `state_stats_path`, `planning_module_config_path`, `vllm_url`, `global_task`, `action_horizon`.
 
-`planning_module_config_path` must point at an existing file even for `M1`, because the upstream agent builds its planner unconditionally; the adapter fails at startup with an explicit message rather than inside OmegaConf. Override it with `MEM0_PLANNING_MODULE_CONFIG`.
-
-`eval_batch` is `false` and must stay that way: the MemoryBank is per-episode stateful, so `update_obs_batch` / `get_action_batch` raise `NotImplementedError`.
+`planning_module_config_path` must point at an existing file even for `M1`, because the upstream agent builds its planner unconditionally; the adapter fails at startup with an explicit message rather than inside OmegaConf.
 
 ## Deploy loop
 
-Unlike other adapters, `deploy.py` drives evaluation through the custom RPCs `begin_episode` and `step` instead of `update_obs` / `get_action`, which is what lets the MemoryBank update between single actions and lets `Mn` switch subtasks on the server. `step` returns `None` between macro chunks and right after a subtask switch; the loop simply fetches a fresh observation and calls again. As with the standard methods, the policy server decodes camera images before these calls, so `model.py` must not decode.
+The first observation starts the episode. `get_action` returns one action at a time so the MemoryBank can update between actions. A subtask transition replans on the same frame without advancing the simulator. `reset()` clears the episode state while retaining weights.

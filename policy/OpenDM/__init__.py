@@ -1,2 +1,1 @@
-"""OpenDM (DM0.5) policy adapter for XPolicyLab."""
-
+from .model import Model as Policy

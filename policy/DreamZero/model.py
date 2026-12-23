@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action
 import os
 import sys
 from pathlib import Path
@@ -13,11 +14,6 @@ from tianshou.data import Batch
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import candidate_checkpoint_roots
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -39,7 +35,6 @@ from groot.vla.model.n1_5.sim_policy import GrootSimPolicy  # noqa: E402
 
 AGIBOT_STATE_DIM = 20
 AGIBOT_ACTION_DIM = 22
-DEFAULT_IMAGE_SIZE = (640, 480)
 DEFAULT_CAMERA_GROUPS = (
     ("cam_head", "cam_high"),
     ("cam_left_wrist", "cam_hand_left"),
@@ -96,9 +91,7 @@ def _pad_or_trim(values: np.ndarray, dim: int) -> np.ndarray:
 
 
 def _extract_action_value(action: dict[str, Any], key: str, dim: int) -> np.ndarray:
-    value = action.get(key)
-    if value is None:
-        return np.zeros((1, dim), dtype=np.float32)
+    value = action[key]
     if torch.is_tensor(value):
         value = value.detach().cpu().numpy()
     value = np.asarray(value, dtype=np.float32)
@@ -203,13 +196,16 @@ def _resolve_tokenizer_path(model_cfg: dict[str, Any]) -> str | None:
 
 
 class Model(ModelPolicy):
+    # The causal action head owns one temporal attention cache.
+    max_num_envs = 1
+
     def __init__(self, model_cfg):
         self.model_cfg = model_cfg
         self.action_type = model_cfg["action_type"]
         self.env_cfg_type = model_cfg["env_cfg_type"]
         self.task_name = model_cfg.get("task_name", "")
         self.default_prompt = model_cfg.get("prompt") or "Do your job."
-        self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.expected_action_dim = sum(self.robot_action_dim_info["arm_dim"]) + sum(self.robot_action_dim_info["ee_dim"])
         configured_action_dim = model_cfg.get("action_dim")
         if configured_action_dim is not None and int(configured_action_dim) != self.expected_action_dim:
@@ -243,24 +239,18 @@ class Model(ModelPolicy):
         self._latest_env_idx_list = [0]
         print(f"[DreamZero Model] Initialized | action_type={self.action_type}")
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
-        self._latest_env_idx_list = [obs.get("env_idx", i) for i, obs in enumerate(obs_list)]
-        for obs in obs_list:
-            env_idx = obs.get("env_idx", 0)
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        self._latest_env_idx_list = env_ids
+        for env_idx, obs in zip(env_ids, obs_list, strict=True):
             self._obs_batch[env_idx] = self._encode_obs(obs, env_idx)
 
-    def get_action(self):
-        return self.get_action_batch([self._latest_env_idx_list[0]])[0]
-
-    def get_action_batch(self, env_idx_list=None):
-        if env_idx_list is None:
-            env_idx_list = self._latest_env_idx_list
+    def get_action(self, env_ids=None):
+        if env_ids is None:
+            env_ids = self._latest_env_idx_list
 
         batch_actions = []
-        for env_idx in env_idx_list:
+        for env_idx in env_ids:
             if env_idx not in self._obs_batch:
                 raise RuntimeError(f"No observation buffered for env_idx={env_idx}. Call update_obs first.")
             batch = Batch(obs=self._obs_batch[env_idx])
@@ -275,6 +265,7 @@ class Model(ModelPolicy):
         return batch_actions
 
     def reset(self):
+        self.policy.trained_model.action_head.current_start_frame = 0
         self._obs_batch = {}
         self._frame_buffers = {}
         self._latest_env_idx_list = [0]
@@ -293,11 +284,10 @@ class Model(ModelPolicy):
             buffers[dreamzero_key].append(frame)
             buffers[dreamzero_key] = buffers[dreamzero_key][-self.video_history :]
 
-        packed_state = pack_robot_state(
+        packed_state = pack_observation(
             observation,
             self.action_type,
             self.robot_action_dim_info,
-            source_type="obs",
         ).astype(np.float32)
         prompt = observation.get("instruction", observation.get("instructions", self.default_prompt))
         if isinstance(prompt, (list, tuple)):
@@ -362,11 +352,10 @@ class Model(ModelPolicy):
                     self.robot_action_dim_info,
                 )
             action_steps.append(
-                unpack_robot_state(
+                unpack_action(
                     packed,
                     self.action_type,
                     self.robot_action_dim_info,
-                    source_type="obs",
                 )
             )
         return action_steps
@@ -395,14 +384,12 @@ def _extract_image(
         if image is not None:
             break
     if image is None:
-        width, height = image_resize or DEFAULT_IMAGE_SIZE
-        return np.zeros((height, width, 3), dtype=np.uint8)
+        raise KeyError(f"DreamZero requires a color frame from {camera_keys}")
     image = np.asarray(image)
     if image.ndim == 3 and image.shape[0] in (1, 3, 4) and image.shape[-1] not in (1, 3, 4):
         image = np.transpose(image, (1, 2, 0))
     if image.ndim != 3 or image.shape[-1] not in (3, 4):
-        width, height = image_resize or DEFAULT_IMAGE_SIZE
-        return np.zeros((height, width, 3), dtype=np.uint8)
+        raise ValueError(f"Invalid DreamZero frame shape {image.shape} for {camera_keys}")
     if image.shape[-1] == 4:
         image = image[..., :3]
     if image_resize is not None:
@@ -411,8 +398,6 @@ def _extract_image(
 
 
 def _stack_recent_frames(frames: list[np.ndarray], history: int) -> np.ndarray:
-    if not frames:
-        frames = [np.zeros((DEFAULT_IMAGE_SIZE[1], DEFAULT_IMAGE_SIZE[0], 3), dtype=np.uint8)]
     padded = list(frames)
     while len(padded) < history:
         padded.insert(0, padded[0])

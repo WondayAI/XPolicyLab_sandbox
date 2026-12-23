@@ -4,7 +4,7 @@
 
 `Spirit_v15` adapts the Spirit v1.5 policy to XPolicyLab/RoboDojo. Integration scripts live at this directory level; the vendored upstream implementation lives in `spirit_v15/`, and the policy runtime is a `uv`-managed virtualenv inside it (a conda environment also works for the policy server).
 
-Shared conventions — argument meanings, checkpoint naming, split-machine deployment, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
+Shared conventions — argument meanings, checkpoint naming, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
 
 ## Installation
 
@@ -14,7 +14,7 @@ bash install.sh
 source spirit_v15/.venv/bin/activate  # or pass `uv` as <policy_env>
 ```
 
-`install.sh` sets up the `uv` virtualenv in `spirit_v15/.venv` (`uv sync --extra train`) with a plain pip/venv fallback when `uv` is missing; `setup_eval_policy_server.sh` accepts `uv`, a uv project path, or a conda env name as `<policy_env>`. Read `INSTALLATION.md` before first use for the manual `uv`/`pip` setup paths and the data-conversion variables (`SPIRIT_RAW_DATA_ROOT`, `SPIRIT_CONVERTED_DATA_ROOT`, `SPIRIT_PATTERNS_CSV`, `SPIRIT_BACKBONE_PATH`, `XPOLICYLAB_DATA_ROOT`).
+`install.sh` sets up the `uv` virtualenv in `spirit_v15/.venv` (`uv sync --extra train`) with a plain pip/venv fallback when `uv` is missing; `eval.sh` accepts `uv`, a uv project path, or a conda env name as `<policy_env>`. Read `INSTALLATION.md` before first use for the manual `uv`/`pip` setup paths and the data-conversion variables (`SPIRIT_RAW_DATA_ROOT`, `SPIRIT_CONVERTED_DATA_ROOT`, `SPIRIT_PATTERNS_CSV`, `SPIRIT_BACKBONE_PATH`, `XPOLICYLAB_DATA_ROOT`).
 
 ## Data Processing
 
@@ -49,24 +49,24 @@ Spirit training writes `model.safetensors` into the run directory. The eval adap
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `NUM_ENVS` to select the number of parallel slots.
+
 ```bash
 cd XPolicyLab/policy/Spirit_v15
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
   <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
 
 # Example: evaluate a trained cotrain checkpoint on stack_bowls
-bash eval.sh RoboDojo stack_bowls RoboDojo-cotrain-arx_x5-joint-0 arx_x5 joint 0 0 0 <policy_conda_env> <eval_env_conda_env>
+bash eval.sh RoboDojo stack_bowls RoboDojo-cotrain-arx_x5-joint-0 arx_x5 0 0 0 <policy_conda_env> <eval_env_conda_env>
 ```
 
 `<policy_conda_env>` may be a conda env name, `uv`, or a uv project path.
-
-`EVAL_ENV_TYPE=debug` runs the offline wiring check (no simulator); leave it unset or set `EVAL_ENV_TYPE=sim` for RoboDojo simulation. For split-machine deployment via `setup_eval_policy_server.sh` / `setup_eval_env_client.sh`, follow the [Deployment Flow](../../README.md#-deployment-flow).
 
 ## Configuration
 
 `deploy.yml` keys to check before evaluation: `checkpoint_num`, `policy_uv_env_path`, `spirit_base_weights`, `spirit_backbone_path`, `checkpoint_path`, `model_path`, `prompt`, `fallback_task_name`, `force_default_task_name`, `device`, `used_chunk_size`.
 
-`spirit_backbone_path` is the local Qwen backbone directory used for offline evaluation — override it or set `HF_HOME`/`HF_HUB_CACHE` if the model is stored in a shared Hugging Face cache. The deploy defaults expect `checkpoints/shared/Spirit-v1.5` (Spirit base config) and `checkpoints/shared/Qwen3-VL-4B-Instruct` (Qwen backbone); place those local checkpoints there or override `spirit_base_weights` and `spirit_backbone_path` before starting the policy server.
+`spirit_backbone_path` is the local Qwen backbone directory used for offline evaluation — override it or set `HF_HOME`/`HF_HUB_CACHE` if the model is stored in a shared Hugging Face cache. The deploy defaults expect `checkpoints/shared/Spirit-v1.5` (Spirit base config) and `checkpoints/shared/Qwen3-VL-4B-Instruct` (Qwen backbone); place those local checkpoints there or override `spirit_base_weights` and `spirit_backbone_path` before starting evaluation.
 
 ## Notes
 

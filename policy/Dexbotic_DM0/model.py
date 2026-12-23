@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, named_observation, action_chunks
 import os
 from typing import Any, Optional
 
@@ -9,7 +10,6 @@ import numpy as np
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import candidate_checkpoint_roots
-from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
 from .dm0_infer import load_dm0_infer
 from .dm0_state import ACTION_CHUNK_SIZE, pack_dm0_state, unpack_dm0_action_step
@@ -124,6 +124,8 @@ def _normalize_prompt(observation: dict, default_prompt: str) -> str:
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg: dict):
         self.model_cfg = model_cfg
         self.action_type = model_cfg["action_type"]
@@ -131,7 +133,7 @@ class Model(ModelPolicy):
         self.default_prompt = model_cfg.get("prompt") or "Perform the instructed bimanual manipulation task."
         self.action_chunk_size = int(model_cfg.get("action_chunk_size", ACTION_CHUNK_SIZE))
 
-        self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         assert len(self.robot_action_dim_info["arm_dim"]) == len(self.robot_action_dim_info["ee_dim"]), (
             "Arm and EE action dimensions must match"
         )
@@ -151,13 +153,11 @@ class Model(ModelPolicy):
             f"chunk_size={self.action_chunk_size}"
         )
 
-    def update_obs(self, obs: dict):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list: list[dict]):
-        self._latest_env_idx_list = [obs.get("env_idx", idx) for idx, obs in enumerate(obs_list)]
-        for obs in obs_list:
-            env_idx = obs.get("env_idx", 0)
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        obs_list = [named_observation(obs) for obs in obs_list]
+        self._latest_env_idx_list = env_ids
+        for env_idx, obs in zip(env_ids, obs_list, strict=True):
             self._obs_buffer_batch[env_idx] = {
                 "prompt": _normalize_prompt(obs, self.default_prompt),
                 "images": [
@@ -168,15 +168,12 @@ class Model(ModelPolicy):
                 "state": pack_dm0_state(obs),
             }
 
-    def get_action(self):
-        return self.get_action_batch(env_idx_list=[self._latest_env_idx_list[0]])[0]
-
-    def get_action_batch(self, env_idx_list: Optional[list[int]] = None):
-        if env_idx_list is None:
-            env_idx_list = self._latest_env_idx_list
+    def get_action(self, env_ids=None):
+        if env_ids is None:
+            env_ids = self._latest_env_idx_list
 
         action_batch = []
-        for env_idx in env_idx_list:
+        for env_idx in env_ids:
             if env_idx not in self._obs_buffer_batch:
                 raise RuntimeError(f"No observation buffered for env_idx={env_idx}. Call update_obs first.")
 
@@ -201,7 +198,7 @@ class Model(ModelPolicy):
             ]
             action_batch.append(action_steps)
 
-        return action_batch
+        return action_chunks(action_batch)
 
     def reset(self):
         self._obs_buffer_batch = {}

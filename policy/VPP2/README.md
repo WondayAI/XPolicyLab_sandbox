@@ -4,7 +4,7 @@
 
 `VPP2` adapts [Video Prediction Policy 2](https://robert-gyj.github.io/video-prediction-policy-2/) — a Wan2.1-I2V-14B video model jointly trained with a 2B action expert (Action2B) — to XPolicyLab/RoboDojo. It trains and evaluates the released joint Video + Action2B 100k policy on **RoboDojo / `arx_x5` / `ee` (absolute EE16)** only. The upstream implementation is not vendored: `install.sh` clones the official repository at a pinned commit into `upstream/` (git-ignored), and the scripts here are thin wrappers around `upstream/scripts/robodojo/`. LIBERO, LIBERO-OOD and LIBERO-PRO are supported only in the official repository.
 
-Shared conventions — argument meanings, checkpoint naming, split-machine deployment, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
+Shared conventions — argument meanings, checkpoint naming, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
 
 ## Installation
 
@@ -18,7 +18,6 @@ bash install.sh [env_name] [eval|train]
 bash install.sh vpp2
 conda activate vpp2
 bash download_checkpoints.sh
-python launch_policy.py --dry-run
 ```
 
 Use `bash install.sh vpp2 train` for a training environment (adds DeepSpeed; needs CUDA compiler tools). The installer creates a Python 3.10 env, clones the official code at `ed39864` into `upstream/`, and installs PyTorch 2.11 / CUDA 13.0 by default — override with `TORCH_VERSION`, `TORCHVISION_VERSION` and `TORCH_CUDA`. It refuses to run when `upstream/` already exists; move that directory to reinstall. To add training dependencies to an existing eval env:
@@ -110,25 +109,20 @@ bash export.sh \
   --config "$VPP2_OUTPUT_DIR/config.yaml" \
   --stats "$VPP2_PREPARED/dataset_stats.json" \
   --output "$PWD/checkpoints/my_joint2b_s100000"
-bash eval.sh RoboDojo stack_bowls my_joint2b_s100000 arx_x5 ee 1 0 1 vpp2 <eval_env_conda_env>
+bash eval.sh RoboDojo stack_bowls my_joint2b_s100000 arx_x5 1 0 1 vpp2 <eval_env_conda_env>
 ```
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. This adapter requires `NUM_ENVS=1`.
+
 ```bash
 cd XPolicyLab/policy/VPP2
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
   <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
-
-# Example: released bundle on stack_bowls (policy on GPU 0, simulator on GPU 1)
-bash eval.sh RoboDojo stack_bowls joint2b_s100000 arx_x5 ee 1 0 1 vpp2 <eval_env_conda_env>
-
-# Offline wiring checks with real weights, no simulator
-EVAL_ENV_TYPE=debug bash eval.sh RoboDojo stack_bowls joint2b_s100000 arx_x5 ee 1 0 0 vpp2 vpp2
-EVAL_ENV_TYPE=debug DEBUG_OBS_ENCODED=1 bash eval.sh RoboDojo stack_bowls joint2b_s100000 arx_x5 ee 1 0 0 vpp2 vpp2
 ```
 
-`bench_name`, `env_cfg_type` and `action_type` must be `RoboDojo`, `arx_x5` and `ee`. `ckpt_name` is a bundle directory under `checkpoints/` (the release is `joint2b_s100000`) or a path to one; `VPP2_BUNDLE` overrides it. The released results use `seed=1`. The policy server is launched through `launch_policy.py`, which validates the bundle before loading weights. `EVAL_ENV_TYPE=debug` runs the offline wiring check (no simulator) and verifies action shapes, not task success; leave it unset or set `EVAL_ENV_TYPE=sim` for RoboDojo simulation. For split-machine deployment via `setup_eval_policy_server.sh` / `setup_eval_env_client.sh`, follow the [Deployment Flow](../../README.md#-deployment-flow).
+Pass the paired `joint2b_s100000` bundle as `ckpt_name`. The policy checks the manifest and Wan files at load time and records a new frame after each executed action.
 
 ## Model Assets
 
@@ -159,7 +153,7 @@ checkpoints/
     └── google/umt5-xxl/...
 ```
 
-Keep the four bundle files together. `python launch_policy.py --dry-run` checks bundle file sizes against the manifest, the manifest step and the encoder inventory without allocating a GPU.
+Keep the four bundle files together. The policy constructor checks bundle file sizes against the manifest, the manifest step and the encoder inventory.
 
 The robot-video pretrained Video models are also public, under `checkpoints_video/` in both repositories (about 65.6 GB each): `vpp2-video-stage1-49f.pth` (Stage 1, event-level, 49 frames) and `vpp2-video-stage2-17f.pth` (Stage 2, fixed horizon, 17 frames). They serve zero-shot video prediction, which is not part of this adapter — see the upstream [video prediction guide](https://github.com/roboterax/video-prediction-policy-2/blob/main/docs/video_prediction.md); its script is newer than the commit `install.sh` pins. `download_checkpoints.sh` does not fetch them, and the RoboDojo recipe above still starts from Video-10k:
 
@@ -183,13 +177,11 @@ hf download Haodong082399/VPP2 --local-dir <weights_dir> \
 | Normalization | Checkpoint z-score statistics, including grippers |
 | Precision | `device: cuda`, `mixed_precision: bf16` |
 
-Model-specific keys: `deployment_adapter: robodojo_ee16`, `action_dim: 16`, `action_horizon: 32`, `history_stride: 25` and `video_seed_offset: 1000003` fix the checkpoint contract and are validated at load time. `checkpoint_path`, `video_checkpoint_path`, `dataset_stats_path` and `wan_model_dir` default to the bundle and encoder directories above. `default_instruction` is used only when an observation carries no instruction. `max_retained_clients` (default 64) bounds the per-client histories kept by one server.
+Model-specific keys: `deployment_adapter: robodojo_ee16`, `action_dim: 16`, `action_horizon: 32`, `history_stride: 25` and `video_seed_offset: 1000003` fix the checkpoint contract and are validated at load time. `checkpoint_path`, `video_checkpoint_path`, `dataset_stats_path` and `wan_model_dir` default to the bundle and encoder directories above. `default_instruction` is used only when an observation carries no instruction.
 
 | Variable | Used by | Notes |
 | --- | --- | --- |
-| `VPP2_BUNDLE` | eval | Existing bundle directory; overrides `ckpt_name`. |
-| `VPP2_WAN_ROOT` | eval, training | Wan2.1 encoder directory; defaults to `checkpoints/Wan2.1-I2V-14B-480P`. |
-| `VPP2_NUM_INFERENCE_STEPS` / `VPP2_SIGMA_SHIFT` / `VPP2_REPLAN_STEPS` | eval | Diagnostic overrides of `num_inference_steps` / `sigma_shift` / `replan_steps`; they change the evaluation setting. |
+| `VPP2_WAN_ROOT` | training | Wan2.1 encoder directory; defaults to `checkpoints/Wan2.1-I2V-14B-480P`. |
 | `VPP2_SOURCE` / `VPP2_MEDIA_ROOT` / `VPP2_PREPARED` | data, training | EE16 source, converted episodes, prepared split; `train_100k.yaml` reads the last two. |
 | `VPP2_VIDEO_INIT` / `VPP2_ACTION_INIT` | training | Video-10k initializer and generated Action2B initializer. |
 | `VPP2_OUTPUT_DIR` | training | Run directory; defaults to `runs/robodojo_joint2b_100k`. |
@@ -199,6 +191,5 @@ Model-specific keys: `deployment_adapter: robodojo_ee16`, `action_dim: 16`, `act
 
 ## Notes
 
-- `launch_policy.py` accepts only bundles whose manifest step is 100,000. A bundle exported at another step (`export.sh --step N`) does not pass its check.
-- Keep `eval_batch: false`: vectorized batch methods raise `NotImplementedError`. Each simulator client sends its own client ID, so several independent clients can share one policy server without mixing observation histories.
+- `Model` accepts only bundles whose manifest step is 100,000. A bundle exported at another step (`export.sh --step N`) does not pass its check.
 - The reference evaluation GPU is one 96 GiB RTX PRO 6000; smaller devices are unverified.

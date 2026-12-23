@@ -1,9 +1,8 @@
 """
 XPolicyLab adapter for Mem_0 (MemoryMatters) execution + planning agent.
 
-Wraps upstream ``MemoryMattersAgent`` behind the XPolicyLab server/client contract.
-Deploy loop uses ``begin_episode`` / ``step`` / ``reset`` (see deploy.py), which
-ports the upstream chunk-based eval with action smoothing and Mn subtask switching.
+The local policy drives MemoryMattersAgent one control step at a time, with
+macro-chunk smoothing and Mn subtask switching on the current observation.
 
 Action / state mapping (dual-arm joint, robot ``dual_x5``):
 
@@ -13,6 +12,7 @@ Action / state mapping (dual-arm joint, robot ``dual_x5``):
 
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action, policy_checkpoint, latest_numbered
 import json
 import os
 import sys
@@ -26,11 +26,6 @@ from termcolor import cprint
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.action_chunks import validate_action_prediction
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 UPSTREAM_DIR = os.path.join(CURRENT_DIR, "Mem_0")
@@ -83,11 +78,13 @@ def _standardize_image(color: np.ndarray) -> np.ndarray:
 
 
 class Model(ModelPolicy):
+    max_num_envs = 1
+
     def __init__(self, model_cfg):
-        self.model_cfg = model_cfg
+        self.model_cfg = dict(model_cfg)
         self.action_type = model_cfg["action_type"]
         self.env_cfg_type = model_cfg["env_cfg_type"]
-        self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
 
         assert len(self.robot_action_dim_info["arm_dim"]) == 2, (
             "Mem_0 expects a dual-arm robot (e.g. env_cfg_type=arx_x5 -> dual_x5); "
@@ -108,7 +105,12 @@ class Model(ModelPolicy):
             model_cfg.get("task_type"),
         )
 
-        cfg = OmegaConf.create(dict(model_cfg))
+        cfg = OmegaConf.create({key: value for key, value in model_cfg.items()
+                                if key not in ("robot_description", "state_spec", "action_spec", "camera_spec")})
+        cfg.vllm_url = os.environ.get("VLLM_URL") or cfg.vllm_url
+        cfg.global_task = os.environ.get("GLOBAL_TASK") or cfg.global_task
+        if self.task_type == "Mn" and not cfg.vllm_url:
+            raise ValueError("Mem_0 Mn requires VLLM_URL or vllm_url in deploy.yml")
         # deploy.yml declares these keys as `null`, so the key exists and
         # `.get(key, default)` hands back None instead of the default. The
         # upstream agent reads them as `self.config.get("global_task", "")` and
@@ -120,17 +122,13 @@ class Model(ModelPolicy):
         qwen_path = _resolve_path(cfg.execution_module.qwen_vl.get("model_path", ""))
         cfg.execution_module.qwen_vl.model_path = qwen_path
         if not os.path.isdir(qwen_path):
-            cprint(
-                f"[Mem_0] Qwen3-VL backbone not found at {qwen_path}. "
-                "Download it first (see INSTALLATION.md).",
-                "red",
-            )
+            raise FileNotFoundError(f"Mem_0 Qwen3-VL backbone not found at {qwen_path}")
 
         # MemoryMattersAgent builds its planner unconditionally — including for
         # M1 — with OmegaConf.load(planning_module_config_path), so this file
         # must exist even when no planning happens. Fail here instead of inside
         # OmegaConf, where the message does not name the config key.
-        planning_cfg = _resolve_path(model_cfg.get("planning_module_config_path") or "")
+        planning_cfg = _resolve_path(os.environ.get("MEM0_PLANNING_MODULE_CONFIG") or model_cfg["planning_module_config_path"])
         if not planning_cfg or not os.path.isfile(planning_cfg):
             raise FileNotFoundError(
                 self._error_msg(
@@ -141,20 +139,22 @@ class Model(ModelPolicy):
             )
         cfg.planning_module_config_path = planning_cfg
 
-        ckpt_path = _resolve_path(model_cfg.get("execution_ckpt", ""))
-        self._stats = {}
-        stats_path = _resolve_path(model_cfg.get("state_stats_path", ""))
-        if stats_path and os.path.isfile(stats_path):
-            self._stats = load_stats(stats_path)
-            cprint(f"[Mem_0] loaded norm stats from {stats_path}", "cyan")
+        execution_ckpt = os.environ.get("MEM0_EXECUTION_CKPT") or model_cfg["execution_ckpt"]
+        if execution_ckpt:
+            ckpt_path = _resolve_path(execution_ckpt)
         else:
-            cprint(
-                f"[Mem_0] no norm stats ({stats_path or 'unset'}); "
-                "running un-normalized (debug wiring only).",
-                "yellow",
-            )
+            root = policy_checkpoint(model_cfg, __file__)
+            if root.is_file():
+                ckpt_path = str(root)
+            else:
+                pattern = "final_step*.pt" if any(root.glob("final_step*.pt")) else "step*.pt"
+                ckpt_path = str(latest_numbered(root, pattern))
+        stats_path = (os.environ.get("MEM0_STATE_STATS_PATH") or model_cfg["state_stats_path"]
+                      or f"assets/{model_cfg['ckpt_name']}/norm_stats.json")
+        self._stats = load_stats(_resolve_path(stats_path))
 
         cprint(f"[Mem_0] building MemoryMattersAgent on {self.device} task_type={self.task_type}", "cyan")
+        self.model_cfg["global_task"] = cfg.global_task
         self.agent = MemoryMattersAgent(cfg, ckpt_path=ckpt_path, device=self.device)
         self.agent.task_type = self.task_type
         self.agent.action_horizon = int(model_cfg.get("action_horizon", self.agent.action_horizon))
@@ -228,8 +228,8 @@ class Model(ModelPolicy):
         std_img = _standardize_image(color)
         pil_image = to_pil(std_img, self.image_size)
 
-        packed14 = pack_robot_state(
-            observation, self.action_type, self.robot_action_dim_info, source_type="obs"
+        packed14 = pack_observation(
+            observation, self.action_type, self.robot_action_dim_info
         ).reshape(-1)
         env16 = self._packed14_to_env16(packed14)
         model16 = env_to_model_layout(env16)
@@ -259,8 +259,8 @@ class Model(ModelPolicy):
             env16 = model_to_env_layout(denorm)
             packed14 = self._env16_to_packed14(env16)
             out.append(
-                unpack_robot_state(
-                    packed14, self.action_type, self.robot_action_dim_info, source_type="obs"
+                unpack_action(
+                    packed14, self.action_type, self.robot_action_dim_info
                 )
             )
         return out
@@ -317,7 +317,7 @@ class Model(ModelPolicy):
         self._write_ffmpeg(rgb)
 
     # ------------------------------------------------------------------ #
-    # Deploy RPC (primary eval path)
+    # Macro-step controller
     # ------------------------------------------------------------------ #
     def begin_episode(self, obs):
         os.makedirs(TMP_VISUAL, exist_ok=True)
@@ -375,32 +375,21 @@ class Model(ModelPolicy):
         self._need_obs_update = True
         return action
 
-    # ------------------------------------------------------------------ #
-    # ModelPolicy compatibility (debug / legacy)
-    # ------------------------------------------------------------------ #
-    @torch.inference_mode()
-    def update_obs(self, obs):
-        encoded = self.encode_obs(obs)
-        payload = {k: v for k, v in encoded.items() if not k.startswith("_")}
-        self.agent.update_obs(payload)
+    def update_obs(self, obs_list, env_ids=None):
+        self.observation, = obs_list
+        if not self.started:
+            self.begin_episode(self.observation)
+            self.started = True
 
-    @torch.inference_mode()
-    def get_action(self):
-        result = self.agent.get_action()
-        if result is None:
-            raise RuntimeError(self._error_msg("get_action called before update_obs."))
-        chunk = result["normalized_actions"]
-        if chunk.ndim == 3:
-            chunk = chunk[0]
-        return self._postprocess_chunk(chunk)
-
-    def update_obs_batch(self, obs_list):
-        raise NotImplementedError(self._error_msg("Mem_0 does not support batch inference."))
-
-    def get_action_batch(self, env_idx_list):
-        raise NotImplementedError(self._error_msg("Mem_0 does not support batch inference."))
+    def get_action(self, env_ids=None):
+        # Subtask transitions replan on the same observation without stepping.
+        action = self.step(self.observation)
+        while action is None:
+            action = self.step(self.observation)
+        return [[action]]
 
     def reset(self):
+        self.started = False
         self.agent.reset()
         self.agent.task_type = self.task_type
         self._chunk_queue = []
@@ -408,3 +397,8 @@ class Model(ModelPolicy):
         self._need_obs_update = False
         self._last_rgb = None
         cprint(f"[Mem_0] reset (episode {self.agent.episode_id})", "cyan")
+
+    def close(self):
+        if self.agent.is_init:
+            self.agent._del_video_ffmpeg()
+            self.agent.is_init = 0

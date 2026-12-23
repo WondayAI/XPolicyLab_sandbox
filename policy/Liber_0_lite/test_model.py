@@ -1,5 +1,4 @@
 """CPU contract tests; the neural inference engine is explicitly mocked."""
-import asyncio
 import importlib
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,7 +9,8 @@ import pytest
 import yaml
 
 adapter = importlib.import_module("XPolicyLab.policy.Liber_0_lite.model")
-from XPolicyLab.utils.process_data import decode_obs_images, encode_image_bit, pack_robot_state
+from XPolicyLab.utils.process_data import decode_obs_images, encode_image_bit
+from XPolicyLab.utils.policy_io import pack_observation, unpack_action
 
 
 @pytest.mark.parametrize("policy_name", ["Liber_0_lite", "Liber_0_preview"])
@@ -18,8 +18,7 @@ def test_deployment_options_are_documented(policy_name):
     directory = Path(__file__).resolve().parent.parent / policy_name
     config = yaml.safe_load((directory / "deploy.yml").read_text())
     readme = (directory / "README.md").read_text()
-    standard = {"policy_name", "protocol", "host", "port", "bench_name", "task_name",
-                "ckpt_name", "env_cfg_type", "seed", "action_type", "gpu_id", "eval_batch"}
+    standard = {"policy_name", "ckpt_name", "action_type", "checkpoint_seed"}
     for key in config.keys() - standard:
         default = "null" if config[key] is None else str(config[key])
         assert f"| `{key}` | `{default}` |" in readme
@@ -48,11 +47,11 @@ class Engine:
 @pytest.fixture
 def policy(monkeypatch, tmp_path):
     config = yaml.safe_load((Path(__file__).parent / "deploy.yml").read_text())
-    config.update(device="cpu", action_type="joint", env_cfg_type="arx_x5", seed=0,
+    config.update(device="cpu", action_type="joint", env_cfg_type="arx_x5", inference_seed=0,
                   ckpt_name=str(tmp_path), bench_name="RoboDojo", task_name="unused")
     engine = Engine()
     monkeypatch.setattr(adapter, "_load_policy", lambda cfg, root: engine)
-    monkeypatch.setattr(adapter, "get_robot_action_dim_info", lambda env: {"arm_dim": [6, 6], "ee_dim": [1, 1]})
+    monkeypatch.setattr(adapter, "policy_dimensions", lambda env: {"arm_dim": [6, 6], "ee_dim": [1, 1]})
     return adapter.Model(config)
 
 
@@ -61,36 +60,35 @@ def observation(value=10):
         "instruction": "Place the object in the box.",
         "vision": {name: {"color": np.full((24, 32, 3), value + i, dtype=np.uint8)}
                    for i, name in enumerate(("cam_head", "cam_left_wrist", "cam_right_wrist"))},
-        "state": {"left_arm_joint_state": np.arange(6), "left_ee_joint_state": np.array([6]),
-                  "right_arm_joint_state": np.arange(7, 13), "right_ee_joint_state": np.array([13])},
+        "state": unpack_action(np.arange(14), "joint", {"arm_dim": [6, 6], "ee_dim": [1, 1]}),
     }
 
 
 def test_cue_is_copied_and_fixed_until_reset(policy):
     first = observation(10)
-    policy.update_obs(first)
+    policy.update_obs([first])
     first["vision"]["cam_head"]["color"][:] = 80
-    policy.update_obs(observation(30))
-    assert np.all(policy.observation["visual_cue_rgb"] == 10)
-    assert np.all(policy.observation["head_camera_rgb"] == 30)
+    policy.update_obs([observation(30)])
+    assert np.all(policy._batch[0]["observation"]["visual_cue_rgb"] == 10)
+    assert np.all(policy._batch[0]["observation"]["head_camera_rgb"] == 30)
     policy.reset()
-    policy.update_obs(observation(40))
-    assert np.all(policy.observation["visual_cue_rgb"] == 40)
+    policy.update_obs([observation(40)])
+    assert np.all(policy._batch[0]["observation"]["visual_cue_rgb"] == 40)
 
 
 def test_joint_order_horizon_and_seed_sequence(policy):
     obs = observation()
     obs.update(task_name="not used", layout_id=123, _external_request_seed=999)
-    policy.update_obs(obs)
-    actions = policy.get_action()
+    policy.update_obs([obs])
+    actions, = policy.get_action()
     assert len(actions) == 16
-    assert np.array_equal(policy.observation["joint_action_vector"], np.arange(14))
+    assert np.array_equal(policy._batch[0]["observation"]["joint_action_vector"], np.arange(14))
     for item in actions:
-        assert np.array_equal(pack_robot_state({"state": item}, "joint", policy.robot_action_dim_info), np.arange(14))
+        assert np.array_equal(pack_observation({"state": item}, "joint", policy.robot_action_dim_info), np.arange(14))
     policy.get_action()
     assert [call[2] for call in policy.policy.calls] == [0, 1]
     policy.reset()
-    policy.update_obs(observation())
+    policy.update_obs([observation()])
     policy.get_action()
     assert policy.policy.calls[-1][2] == 0
 
@@ -99,9 +97,9 @@ def test_readonly_rgb_observations_are_supported(policy):
     obs = observation()
     for view in obs["vision"].values():
         view["color"].flags.writeable = False
-    policy.update_obs(obs)
-    assert policy.episode_cue.flags.writeable
-    assert len(policy.get_action()) == 16
+    policy.update_obs([obs])
+    assert policy._batch[0]["cue"].flags.writeable
+    assert len(policy.get_action()[0]) == 16
 
 
 def test_server_decoded_encoded_rgb_has_no_extra_channel_swap(policy):
@@ -112,30 +110,30 @@ def test_server_decoded_encoded_rgb_has_no_extra_channel_swap(policy):
         encoded = encode_image_bit(image)
         view["color"] = np.asarray(bytearray(encoded), dtype=np.uint8) if i == 0 else encoded if i == 1 else image
     decoded = decode_obs_images(obs)
-    policy.update_obs(decoded)
+    policy.update_obs([decoded])
     for key, channel in (("head_camera_rgb", 0), ("left_camera_rgb", 1), ("right_camera_rgb", 2)):
-        assert policy.observation[key].mean(axis=(0, 1)).argmax() == channel
-    assert np.array_equal(policy.episode_cue, decoded["vision"]["cam_head"]["color"])
+        assert policy._batch[0]["observation"][key].mean(axis=(0, 1)).argmax() == channel
+    assert np.array_equal(policy._batch[0]["cue"], decoded["vision"]["cam_head"]["color"])
 
 
 def test_instruction_list_and_missing_instruction(policy):
     obs = observation()
     obs["instructions"] = [obs.pop("instruction")]
-    policy.update_obs(obs)
-    assert policy.instruction == "Place the object in the box."
+    policy.update_obs([obs])
+    assert policy._batch[0]["instruction"] == "Place the object in the box."
     obs.pop("instructions")
     with pytest.raises(ValueError, match="instruction"):
-        policy.update_obs(obs)
+        policy.update_obs([obs])
 
 
 def test_no_actions_before_first_observation(policy):
-    with pytest.raises(RuntimeError, match="update_obs"):
+    with pytest.raises(ValueError, match="update_obs"):
         policy.get_action()
 
 
 @pytest.mark.parametrize("kind", ["shape", "nan"])
 def test_invalid_predictions_surface(policy, kind):
-    policy.update_obs(observation())
+    policy.update_obs([observation()])
     if kind == "shape":
         policy.policy.actions = np.zeros((31, 14), dtype=np.float32)
     else:
@@ -146,52 +144,48 @@ def test_invalid_predictions_surface(policy, kind):
 
 def test_batch_identity_cue_seed_subset_and_reset(policy):
     first, second = observation(10), observation(50)
-    first['env_idx'], second['env_idx'] = 7, 2
-    policy.update_obs_batch([first, second])
+    policy.update_obs([first, second], [7, 2])
     first['vision']['cam_head']['color'][:] = 99
-    assert len(policy.get_action_batch([2, 7])) == 2
+    assert len(policy.get_action([2, 7])) == 2
     observations, _, seeds = policy.policy.batch_calls[-1]
     assert seeds == [0, 0]
     assert np.all(observations[0]['visual_cue_rgb'] == 50)
     assert np.all(observations[1]['visual_cue_rgb'] == 10)
     second['vision']['cam_head']['color'][:] = 80
-    policy.update_obs_batch([second])
-    assert len(policy.get_action_batch()) == 1
+    policy.update_obs([second], [2])
+    assert len(policy.get_action()) == 1
     assert policy.policy.batch_calls[-1][2] == [1]
     assert policy._batch[7]['replan_index'] == 1
-    policy.reset_envs([2])
-    policy.update_obs_batch([second, first])
-    policy.get_action_batch()
+    policy.reset()
+    policy.update_obs([second, first], [2, 7])
+    policy.get_action()
     observations, _, seeds = policy.policy.batch_calls[-1]
-    assert seeds == [0, 1]
+    assert seeds == [0, 0]
     assert np.all(observations[0]['visual_cue_rgb'] == 80)
-    assert np.all(observations[1]['visual_cue_rgb'] == 10)
+    assert np.all(observations[1]['visual_cue_rgb'] == 99)
     policy.reset()
     assert not policy._batch and not policy._batch_order
 
 
-def test_batch_requires_explicit_unique_ids(policy):
-    with pytest.raises(KeyError):
-        policy.update_obs_batch([observation()])
-    obs = dict(observation(), env_idx=0)
+def test_batch_requires_unique_ids(policy):
     with pytest.raises(ValueError, match='unique'):
-        policy.update_obs_batch([obs, obs])
-    with pytest.raises(ValueError, match='update_obs_batch'):
-        policy.get_action_batch()
-    policy.update_obs_batch([obs])
+        policy.update_obs([observation(), observation()], [0, 0])
+    with pytest.raises(ValueError, match='update_obs'):
+        policy.get_action()
+    policy.update_obs([observation()])
     with pytest.raises(KeyError):
-        policy.get_action_batch([1])
+        policy.get_action([1])
 
 
 @pytest.mark.parametrize('kind', ['shape', 'nan'])
 def test_invalid_batch_does_not_advance_counters(policy, kind):
-    policy.update_obs_batch([dict(observation(), env_idx=2), dict(observation(20), env_idx=7)])
+    policy.update_obs([observation(), observation(20)], [2, 7])
     if kind == 'shape':
         policy.policy.actions = np.zeros((31, 14), dtype=np.float32)
     else:
         policy.policy.actions[0, 0] = np.nan
     with pytest.raises(ValueError, match='Invalid predicted batch'):
-        policy.get_action_batch()
+        policy.get_action()
     assert all(state['replan_index'] == 0 for state in policy._batch.values())
 
 
@@ -207,113 +201,23 @@ def test_loader_uses_bundled_runtime(monkeypatch, tmp_path):
         device='cpu', weights_file='model.pt', num_inference_steps=10)
 
 
-@pytest.mark.parametrize("encoded", [False, True])
-def test_official_websocket_and_deploy_loop_with_mock_engine(policy, encoded):
-    from client_server.ws.model_client import WsModelClient
-    from client_server.ws.model_server import PolicyServer, PolicyServerConfig
-    eval_one_episode = importlib.import_module("XPolicyLab.policy.Liber_0_lite.deploy").eval_one_episode
+@pytest.mark.parametrize("encoding", ["raw", "jpeg"])
+def test_local_episode_with_mock_engine(policy, encoding):
+    from XPolicyLab.evaluation import EnvManager, examiner
+    from XPolicyLab.evaluation.model_loop import eval_one_episode
+    from robosandbox_api.access import link_session
 
-    class Environment:
-        step = 0
-
-        def is_episode_end(self):
-            return self.step >= 18
-
-        def get_obs(self):
-            obs = observation(10 + self.step)
-            if encoded:
-                for view in obs["vision"].values():
-                    view["color"] = encode_image_bit(view["color"])
-            return obs
-
-        def take_action(self, action):
-            assert len(action) == 4
-            self.step += 1
-
-    async def exercise():
-        server = PolicyServer(policy, PolicyServerConfig(host="127.0.0.1", port=0))
-        await server.start()
-        port = server._server.sockets[0].getsockname()[1]
-
-        def run_client():
-            client = WsModelClient(url=f"ws://127.0.0.1:{port}", evaluation_id="mock-contract",
-                                   trial_id="episode", max_connect_attempts=1)
-            env = Environment()
-            try:
-                eval_one_episode(env, client)
-            finally:
-                client.close()
-            assert env.step == 18
-
-        try:
-            await asyncio.to_thread(run_client)
-        finally:
-            await server.stop()
-
-    asyncio.run(exercise())
-    assert len(policy.policy.calls) == 2
-    assert policy.replan_index == 2
-    assert np.all(policy.episode_cue == 10)
-
-
-@pytest.mark.parametrize('encoded', [False, True])
-def test_official_batch_loop_handles_finished_environments(policy, encoded):
-    from client_server.ws.model_client import WsModelClient
-    from client_server.ws.model_server import PolicyServer, PolicyServerConfig
-    deploy = importlib.import_module('XPolicyLab.policy.Liber_0_lite.deploy')
-
-    class Environment:
-        def __init__(self):
-            self.steps = {7: 0, 2: 0}
-            self.limits = {7: 5, 2: 18}
-
-        def get_running_env_idx_list(self):
-            return [key for key in self.steps if self.steps[key] < self.limits[key]]
-
-        def is_episode_end(self):
-            return not self.get_running_env_idx_list()
-
-        def get_obs_batch(self, env_ids):
-            result = []
-            for env_id in env_ids:
-                obs = dict(observation(10 * env_id + self.steps[env_id]), env_idx=env_id)
-                if encoded:
-                    for view in obs['vision'].values():
-                        view['color'] = encode_image_bit(view['color'])
-                result.append(obs)
-            return result
-
-        def take_action_batch(self, actions, env_ids):
-            assert len(actions) == len(env_ids)
-            for env_id, action in zip(env_ids, actions):
-                assert len(action) == 4
-                self.steps[env_id] += 1
-
-    async def exercise():
-        server = PolicyServer(policy, PolicyServerConfig(host='127.0.0.1', port=0))
-        await server.start()
-        port = server._server.sockets[0].getsockname()[1]
-
-        def run_client():
-            client = WsModelClient(url=f'ws://127.0.0.1:{port}', evaluation_id='mock-batch',
-                                   trial_id='episode', max_connect_attempts=1)
-            env = Environment()
-            try:
-                deploy.eval_one_episode_batch(env, client)
-                assert env.steps == env.limits
-                assert policy._batch[7]['replan_index'] == 1
-                assert policy._batch[2]['replan_index'] == 2
-                assert np.all(policy._batch[7]['cue'] == 70)
-                assert np.all(policy._batch[2]['cue'] == 20)
-                client.call(func_name='reset_envs', obs=[7])
-                assert 7 not in policy._batch and 2 in policy._batch
-            finally:
-                client.close()
-
-        try:
-            await asyncio.to_thread(run_client)
-        finally:
-            await server.stop()
-
-    asyncio.run(exercise())
-    assert [len(call[0]) for call in policy.policy.batch_calls] == [2, 1]
+    slots = 1 if policy.max_num_envs == 1 else 2
+    provider = examiner.make_environment(SimpleNamespace(mode="debug", benchmark="RoboDojo", depth=False))
+    try:
+        provider.create_session(tasks="align_blocks", env_cfg_type="arx_x5", num_envs=slots,
+                                max_steps=18, image_encoding=encoding)
+        provider.reset()
+        with link_session(env=provider) as link:
+            env = EnvManager(link)
+            eval_one_episode(env, policy)
+            assert env.step_counts == [18] * slots
+    finally:
+        provider.close()
+    assert len(policy.policy.calls) == 2 * slots
+    assert [call[2] for call in policy.policy.calls] == [0] * slots + [1] * slots

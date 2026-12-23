@@ -1,22 +1,9 @@
 # Wall-X deployment config.
-# policy_name MUST equal the policy folder/import name. Values set to null are
-# filled in by setup_eval_policy_server.sh --overrides at launch time.
 policy_name: WallX
-protocol: ws
-host: localhost
-port: null
 
-bench_name: null
-task_name: null
 ckpt_name: null
-env_cfg_type: null
-seed: null
-action_type: null
-gpu_id: null
-
-# Run the simulator's environments together. Each environment keeps its own
-# keyframe memory on the client; due requests go to the server as one batch.
-eval_batch: true
+action_type: ee
+checkpoint_seed: 0
 
 # Runtime
 device: cuda:0

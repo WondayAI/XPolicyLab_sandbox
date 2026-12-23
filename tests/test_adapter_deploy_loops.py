@@ -96,8 +96,7 @@ class AdapterDeployTests(unittest.TestCase):
             cases = [[[] for _ in ids], [[action] for _ in range(len(ids) + 1)]]
             if len(ids) == 2:
                 cases.append([[action]])
-                if name != "OpenDM":  # Its existing protocol executes the shortest prefix.
-                    cases.extend([[[action, action], [action]], [[action], [action, action]]])
+                cases.extend([[[action, action], [action]], [[action], [action, action]]])
             if name != "EgoVLA":  # An empty outer batch ends its episode.
                 cases.append([])
             for chunks in cases:
@@ -116,7 +115,7 @@ class AdapterDeployTests(unittest.TestCase):
                     env = Environment()
                     env.get_running_env_idx_list = lambda: [] if env.steps else initial_ids
                     env.get_obs_batch = Mock(wraps=env.get_obs_batch)
-                    horizon = {"HWM_CogWAM": 1, "WorldLA": 10}.get(name, 2)
+                    horizon = 2
                     client = Client([[{"step": step} for step in range(horizon)]])
                     module["eval_one_episode_batch"](env, client)
                     self.assertEqual(len(env.steps), len(initial_ids))
@@ -176,7 +175,7 @@ class AdapterDeployTests(unittest.TestCase):
             for batch in (False, True):
                 if batch and name in SINGLE_ONLY:
                     continue
-                horizon = {"HWM_CogWAM": 1, "WorldLA": 10}.get(name, 2)
+                horizon = 2
                 for bad in invalid:
                     with self.subTest(policy=name, batch=batch, bad=bad):
                         env = Environment(ids=(0,) if name == "UniWAM" else (3, 7))
@@ -190,18 +189,6 @@ class AdapterDeployTests(unittest.TestCase):
                         with self.assertRaises((KeyError, ValueError)):
                             loop(env, Client(response))
                         self.assertEqual(env.steps, [])
-
-    def test_opendm_keeps_shortest_prefix_and_replans(self):
-        for lengths in ((1, 3), (3, 1)):
-            with self.subTest(lengths=lengths):
-                env = Environment()
-                chunks = [[{"env": i, "step": s} for s in range(n)]
-                          for i, n in zip(env.ids, lengths)]
-                next_action = {"env": 7, "step": 100}
-                client = Client(chunks, [[next_action]])
-                self.loops["OpenDM"]["eval_one_episode_batch"](env, client)
-                self.assertEqual(env.steps, [([3, 7], [c[0] for c in chunks]), ([7], [next_action])])
-                self.assertEqual(client.calls.count("get_action_batch"), 2)
 
     @unittest.skip("MotuBrain2_0 delegates to demo_policy.deploy, which now uses the RoboSandbox interface")
     def test_motubrain_clock_and_environment_validation_are_preserved(self):
@@ -294,7 +281,7 @@ class AdapterDeployTests(unittest.TestCase):
             with self.subTest(policy=name):
                 env = Environment()
                 actions = [{"step": i} for i in range(3)]
-                replies = [[a] for a in actions] if name == "HWM_CogWAM" else [actions]
+                replies = [actions]
                 module["eval_one_episode"](env, Client(*replies))
                 self.assertEqual(env.steps, actions[:2])
                 if name in SINGLE_ONLY:
@@ -305,8 +292,6 @@ class AdapterDeployTests(unittest.TestCase):
                 chunks = [[{"env": i, "step": s} for s in range(horizon)] for i in ids]
                 active = ids[-1]
                 replies = [chunks]
-                if name == "HWM_CogWAM":
-                    replies = [[c[:1] for c in chunks], [chunks[-1][1:2]]]
                 module["eval_one_episode_batch"](env, Client(*replies))
                 self.assertEqual(env.steps, [
                     (list(ids), [c[0] for c in chunks]),
@@ -321,40 +306,15 @@ class AdapterDeployTests(unittest.TestCase):
         self.assertEqual(env.steps, [])
         self.assertEqual(client.calls, ["reset", "update_obs", "get_action", "get_action", "trial_end"])
 
-        mem = runpy.run_path(str(POLICIES / "Mem_0/deploy.py"))
-        action = {"step": 1}
-        mem["eval_one_episode"](env, Client(None, action, action))
-        self.assertEqual(env.steps, [action, action])
-
         env = Environment()
         self.loops["EgoVLA"]["eval_one_episode_batch"](env, Client([]))
         self.assertEqual(env.steps, [])
 
-    def test_camera_wait_and_failure_cleanup(self):
-        env = Environment()
-        ready = env.get_obs()
-        env.get_obs = Mock(side_effect=[{}, ready, ready])
-        client = Client([{"step": 0}, {"step": 1}])
-        self.loops["Awomo05"]["eval_one_episode"](env, client)
-        self.assertEqual(env.get_obs.call_count, 3)
-        self.assertEqual(client.calls, ["reset", "update_obs", "get_action", "update_obs"])
-
-        for policy, cleanup in (("OpenDM", "reset_evaluation"), ("Q0_Preview", "trial_end")):
-            with self.subTest(policy=policy):
-                client = Client([])
-                with self.assertRaises(ValueError):
-                    self.loops[policy]["eval_one_episode"](Environment(), client)
-                self.assertEqual(client.calls[-1], cleanup)
-
-    def test_camera_batch_waits_for_every_requested_observation(self):
-        for name in ("Awomo05", "DreamZero"):
-            with self.subTest(policy=name):
-                env = Environment(ids=(7, 3))
-                ready = env.get_obs_batch(env.ids)
-                env.get_obs_batch = Mock(side_effect=[[], ready[:1], ready])
-                result = self.loops[name]["_get_valid_obs_batch"](env, env.ids, interval=0)
-                self.assertIs(result, ready)
-                self.assertEqual(env.get_obs_batch.call_count, 3)
+    def test_q0_failure_cleanup(self):
+        client = Client([])
+        with self.assertRaises(ValueError):
+            self.loops["Q0_Preview"]["eval_one_episode"](Environment(), client)
+        self.assertEqual(client.calls[-1], "trial_end")
 
     def test_mobile_debug_clients_preserve_their_horizon_protocols(self):
         action = {"step": 0}

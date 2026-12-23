@@ -1,4 +1,4 @@
-import copy
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action
 import importlib.util
 import json
 import os
@@ -35,11 +35,6 @@ from a1.vla.affordvla import AffordVLA  # noqa: E402
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import candidate_checkpoint_roots
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 
 
 DEFAULT_MODEL_PATH = str((_SCRIPT_DIR / "../../../../models/a1-pretrain").resolve())
@@ -100,21 +95,15 @@ def _pose6_to_pose7(pose: np.ndarray) -> np.ndarray:
     return np.concatenate([pose[..., :3], _rpy_to_quat_wxyz(pose[..., 3:6])], axis=-1).astype(np.float32)
 
 
-def _prepare_ee_obs_schema(obs: dict) -> dict:
-    obs = copy.deepcopy(obs)
-    state = obs.get("state", {})
-    for key in ("ee_pose", "left_ee_pose", "right_ee_pose"):
-        if key in state:
-            state[key] = _pose7_to_pose6(state[key])
-    return obs
-
-
-def _prepare_ee_action_schema(action: dict) -> dict:
-    action = copy.deepcopy(action)
-    for key in ("ee_pose", "left_ee_pose", "right_ee_pose"):
-        if key in action:
-            action[key] = _pose6_to_pose7(action[key])
-    return action
+def _pose_format(values, width, convert, dims):
+    parts = []
+    offset = 0
+    for hand in dims["ee_dim"]:
+        parts.append(convert(values[offset:offset + width]))
+        offset += width
+        parts.append(values[offset:offset + hand])
+        offset += hand
+    return np.concatenate(parts)
 
 
 def _make_bool_mask(*dims: int) -> np.ndarray:
@@ -254,6 +243,8 @@ def _load_a1_model(checkpoint_path: str, seed: int):
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg):
         self.model_cfg = model_cfg
         self.action_type = model_cfg["action_type"]
@@ -261,16 +252,7 @@ class Model(ModelPolicy):
         self.task_name = model_cfg.get("task_name", "")
         self.default_prompt = model_cfg.get("prompt") or self.task_name or "Do your job."
 
-        # Prefer an explicit robot_action_dim_info from the config (so the server can
-        # run without the env_cfg/ infra); otherwise resolve it from env_cfg_type.
-        radi = model_cfg.get("robot_action_dim_info")
-        if radi:
-            self.robot_action_dim_info = {
-                "arm_dim": [int(x) for x in radi["arm_dim"]],
-                "ee_dim": [int(x) for x in radi["ee_dim"]],
-            }
-        else:
-            self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         assert len(self.robot_action_dim_info["arm_dim"]) == len(self.robot_action_dim_info["ee_dim"]), (
             "Arm and EE action dimensions must match"
         )
@@ -283,7 +265,7 @@ class Model(ModelPolicy):
         self.no_norm = bool(model_cfg.get("no_norm", False))
         self.normalization_type = NormalizationType(model_cfg.get("normalization_type", "bounds"))
         self.use_wrist_image = bool(model_cfg.get("use_wrist_image", True))
-        self.seed = int(model_cfg.get("seed") or 6198)
+        self.seed = int(model_cfg["inference_seed"])
 
         # Image resize before feeding the model. None/empty -> keep the caller's original
         # resolution (matches A1 training/HTTP api_server, which hand the full-res image to
@@ -403,13 +385,10 @@ class Model(ModelPolicy):
             raise ValueError("A1 normalization is enabled, but no norm stats json path was provided.")
         return _load_json(stats_path)
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
-        self._latest_env_idx_list = [obs.get("env_idx", i) for i, obs in enumerate(obs_list)]
-        for obs in obs_list:
-            env_idx = obs.get("env_idx", 0)
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        self._latest_env_idx_list = env_ids
+        for env_idx, obs in zip(env_ids, obs_list, strict=True):
             self._obs_buffer_batch[env_idx] = _encode_obs(
                 obs,
                 self.action_type,
@@ -418,15 +397,12 @@ class Model(ModelPolicy):
                 self.image_resize,
             )
 
-    def get_action(self):
-        return self.get_action_batch([self._latest_env_idx_list[0]])[0]
-
-    def get_action_batch(self, env_idx_list=None):
-        if env_idx_list is None:
-            env_idx_list = self._latest_env_idx_list
+    def get_action(self, env_ids=None):
+        if env_ids is None:
+            env_ids = self._latest_env_idx_list
 
         action_batch = []
-        for env_idx in env_idx_list:
+        for env_idx in env_ids:
             if env_idx not in self._obs_buffer_batch:
                 raise RuntimeError(f"No observation buffered for env_idx={env_idx}. Call update_obs first.")
 
@@ -462,14 +438,9 @@ class Model(ModelPolicy):
 
             action_steps = []
             for step_action in actions:
-                action = unpack_robot_state(
-                    step_action,
-                    self.action_type,
-                    self.robot_action_dim_info,
-                    source_type="obs",
-                )
                 if self.action_type == "ee":
-                    action = _prepare_ee_action_schema(action)
+                    step_action = _pose_format(step_action, 6, _pose6_to_pose7, self.robot_action_dim_info)
+                action = unpack_action(step_action, self.action_type, self.robot_action_dim_info)
                 action_steps.append(action)
             action_batch.append(action_steps)
 
@@ -480,7 +451,7 @@ class Model(ModelPolicy):
 
         Mirrors A1 deploy/api_server.py:save_request_log. The images saved here are
         exactly what the model received (original resolution unless image_resize is set),
-        and the state is the raw, un-normalized proprio packed by pack_robot_state.
+        and the state is the raw, un-normalized proprio packed by pack_observation.
         Only active when request_log_dir is set.
         """
         if not self.request_log_dir:
@@ -540,9 +511,6 @@ class Model(ModelPolicy):
 
 
 def _encode_obs(observation, action_type, robot_action_dim_info, default_prompt, image_resize=None):
-    if action_type == "ee":
-        observation = _prepare_ee_obs_schema(observation)
-
     vision = observation.get("vision", {})
     images = []
     for camera_names in DEFAULT_CAMERA_GROUPS:
@@ -557,7 +525,9 @@ def _encode_obs(observation, action_type, robot_action_dim_info, default_prompt,
     if isinstance(instruction, (list, tuple)):
         instruction = instruction[0] if instruction else default_prompt
 
-    state = pack_robot_state(observation, action_type, robot_action_dim_info, source_type="obs")
+    state = pack_observation(observation, action_type, robot_action_dim_info)
+    if action_type == "ee":
+        state = _pose_format(state, 7, _pose7_to_pose6, robot_action_dim_info)
     return {
         "images": images,
         "instruction": str(instruction),

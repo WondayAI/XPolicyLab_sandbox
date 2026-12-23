@@ -1,1 +1,1 @@
-"""G0.5 adapter for XPolicyLab."""
+from .model import Model as Policy

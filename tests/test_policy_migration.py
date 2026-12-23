@@ -29,6 +29,13 @@ WorldScape_Policy_2 X_VLA X_WAM Xiaomi_Robotics_0 Xiaomi_Robotics_1
 """.split()
 
 
+STATEFUL = """
+A1 Awomo05 Dexbotic_DM0 DreamZero G05 GO1
+GO_3_Nano_preview HWM_CogWAM Liber_0_lite Liber_0_preview ME_Brain_1 Meituan_Robotics_0
+Mem_0 OpenDM Simate_beta Spirit_v15 VPP2 WallX
+""".split()
+
+
 class MigrationTests(unittest.TestCase):
     def environment(self, slots=2, depth=False):
         provider = examiner.make_environment(SimpleNamespace(mode="debug", benchmark="RoboDojo", depth=depth))
@@ -71,7 +78,7 @@ class MigrationTests(unittest.TestCase):
             deployment_keys = None
 
         provider = self.environment()
-        for name in STANDARD:
+        for name in STANDARD + STATEFUL:
             with self.subTest(policy=name):
                 directory = ROOT / "policy" / name
                 config = load_config(directory / "deploy.yml", name)
@@ -82,6 +89,8 @@ class MigrationTests(unittest.TestCase):
                 model = directory / "model.py"
                 compile(model.read_text(), str(model), "exec")
                 source = directory / "_adapter_base.py" if name in ("InternW0_delta", "PICA_WAM") else model
+                if name == "HWM_CogWAM":
+                    source = directory / "CogWAM/cogwam/eval/robodojo_policy.py"
                 methods = {node.name: node for cls in ast.parse(source.read_text()).body
                            if isinstance(cls, ast.ClassDef) and cls.name in ("Model", "StatefulWAMAdapter")
                            for node in cls.body if isinstance(node, ast.FunctionDef)}
