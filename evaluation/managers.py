@@ -80,7 +80,7 @@ class EnvManager:
         return self._link.step_counts
 
     def get_robot_description(self, slot=0):
-        return self._link.get_robot_description(slot)
+        return self._link.get_robot_description([slot])[0]
 
     def get_doc(self):
         return self._link.get_doc()

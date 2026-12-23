@@ -107,7 +107,7 @@ class EvaluationContractTests(unittest.TestCase):
                 return result
 
             def _on_finish(self, *args, **kwargs):
-                return {"step_counts": [2], "dones": [True], "scores": [1.0]}
+                return dict(super()._on_finish(*args, **kwargs), step_counts=[2])
 
             def _on_get_obs(self, *args, **kwargs):
                 result = super()._on_get_obs(*args, **kwargs)
@@ -205,11 +205,10 @@ class EvaluationContractTests(unittest.TestCase):
                 result["dones"] = self._dones[:]
                 return result
 
-            def _on_take_action(self, session_id, actions, *, batch_id=None):
-                # A shared clock advances both slots. The SDK restores the full order.
-                if len(actions) != 2 or actions[0] is not None:
-                    raise AssertionError("Expected a placeholder for the inactive slot")
-                return super()._on_take_action(session_id, actions, batch_id=batch_id)
+            def _on_take_action(self, session_id, actions, *, batch_id=None, env_ids=None):
+                if len(actions) != 1 or env_ids != [1]:
+                    raise AssertionError("Expected an action for the active slot only")
+                return super()._on_take_action(session_id, actions, batch_id=batch_id, env_ids=env_ids)
 
         report = self.launch(Inactive())
         self.assertEqual((report["env_cfg_type"], report["mean_score"]), ("arx_x5", 1.0))
