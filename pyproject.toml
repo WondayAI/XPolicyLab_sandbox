@@ -28,6 +28,7 @@ packages = [
     "XPolicyLab.policy",
     "XPolicyLab.policy.demo_policy",
     "XPolicyLab.policy.demo_agent",
+    "XPolicyLab.policy.Codex_Harness",
     "XPolicyLab.utils",
     "client_server",
     "client_server.tcp",
@@ -40,4 +41,5 @@ include-package-data = false
 [tool.setuptools.package-data]
 "XPolicyLab.policy.demo_policy" = ["deploy.yml"]
 "XPolicyLab.policy.demo_agent" = ["deploy.yml"]
+"XPolicyLab.policy.Codex_Harness" = ["deploy.yml", "codex_config.toml"]
 "XPolicyLab.utils" = ["robot/_robot_info.json"]
