@@ -1,14 +1,7 @@
 policy_name: Meituan_Robotics_0
-protocol: ws
-host: localhost
-port: null
-bench_name: RoboDojo
-task_name: null
 ckpt_name: mr0
-env_cfg_type: arx_x5
-seed: 0
 action_type: joint
-gpu_id: null
-eval_batch: true
+checkpoint_seed: 0
+inference_seed: 0
 asset_root: null
 run_root: null

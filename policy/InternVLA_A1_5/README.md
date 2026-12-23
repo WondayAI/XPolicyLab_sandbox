@@ -2,7 +2,7 @@
 
 **Contributor:** RoboDojo Team | **Paper:** InternVLA-A1.5 technical report | **arXiv:** TBD | **Original code:** See vendored `internvla_a1_5/`.
 
-`InternVLA_A1_5` is the XPolicyLab/RoboDojo inference adapter for the InternVLA-A1.5 policy. It wraps `InternVLAA15Policy` (flow-matching action expert + Qwen3.5 VLM) into the `ModelPolicy` interface so it can be served by the XPolicyLab policy server and evaluated against RoboDojo simulation tasks; the InternVLA-A1.5/LeRobot runtime source is vendored in `internvla_a1_5/`, matching the self-contained layout of `InternVLA_A1`.
+`InternVLA_A1_5` is the XPolicyLab/RoboDojo inference adapter for the InternVLA-A1.5 policy. It wraps `InternVLAA15Policy` (flow-matching action expert + Qwen3.5 VLM) into the `ModelPolicy` interface so it can be served by the XPolicyLab policy process and evaluated against RoboDojo simulation tasks; the InternVLA-A1.5/LeRobot runtime source is vendored in `internvla_a1_5/`, matching the self-contained layout of `InternVLA_A1`.
 
 Shared conventions — argument meanings, checkpoint naming, split-machine deployment, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
 
@@ -26,21 +26,21 @@ No `train.sh` — training scripts are not included; use the upstream InternVLA-
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. Set `NUM_ENVS` to select the number of parallel slots.
+
 ```bash
 cd XPolicyLab/policy/InternVLA_A1_5
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
   <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
 
 # Example: evaluate an exported local checkpoint on stack_bowls
 INTERNVLA_CKPT_PATH=/path/to/pretrained_model \
-  bash eval.sh RoboDojo stack_bowls internvla_a1_5 arx_x5 joint 0 0 0 <policy_conda_env> <eval_env_conda_env>
+  bash eval.sh RoboDojo stack_bowls internvla_a1_5 arx_x5 0 0 0 <policy_conda_env> <eval_env_conda_env>
 
 # Example: use the Hugging Face repo instead of a local export
 INTERNVLA_CKPT_PATH=hxma/internvla_a15_robodojo_60k \
-  bash eval.sh RoboDojo stack_bowls internvla_a1_5 arx_x5 joint 0 0 0 <policy_conda_env> <eval_env_conda_env>
+  bash eval.sh RoboDojo stack_bowls internvla_a1_5 arx_x5 0 0 0 <policy_conda_env> <eval_env_conda_env>
 ```
-
-`EVAL_ENV_TYPE=debug` runs the offline wiring check (no simulator); leave it unset or set `EVAL_ENV_TYPE=sim` for RoboDojo simulation. For split-machine deployment via `setup_eval_policy_server.sh` / `setup_eval_env_client.sh`, follow the [Deployment Flow](../../README.md#-deployment-flow).
 
 ## Configuration
 

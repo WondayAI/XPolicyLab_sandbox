@@ -80,7 +80,7 @@ def build_run_dir_name(model_cfg: dict, *, include_seed: bool = True) -> Optiona
     action_type = _clean(model_cfg.get("action_type"))
     parts = [bench, ckpt, env_cfg_type, action_type]
     if include_seed:
-        parts.append(_clean(model_cfg.get("seed")))
+        parts.append(_clean(model_cfg["checkpoint_seed"] if "checkpoint_seed" in model_cfg else model_cfg.get("seed")))
     if any(part is None for part in parts):
         return None
     return "-".join(parts)

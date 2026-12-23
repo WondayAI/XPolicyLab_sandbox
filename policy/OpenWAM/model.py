@@ -3,7 +3,7 @@
 Loads the OpenWAM checkpoint in-process through the standard deploy path
 (``openwam.deploy.server.build_server_from_config`` — the same construction
 the JSON WebSocket server and ``scripts/verify_batch_equivalence.py`` use),
-then serves XPolicyLab's batched eval protocol. Every ``get_action_batch``
+then serves XPolicyLab's batched eval protocol. Every ``get_action``
 call stacks all running envs into ONE ``engine.generate_batch`` forward pass
 (true batch inference, verified contamination-free on real weights).
 
@@ -27,6 +27,7 @@ dit_cache off, compile off, decode_video off, sync executor.
 
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, named_observation, action_chunks
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -36,7 +37,6 @@ import numpy as np
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
-from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
 POLICY_DIR = Path(__file__).resolve().parent
 # Vendored OpenWAM source tree (weights excluded).
@@ -177,6 +177,8 @@ def _to_pil(value: Any, ctx: str):
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
 
@@ -186,7 +188,7 @@ class Model(ModelPolicy):
         env_cfg_type = self.model_cfg.get("env_cfg_type")
         if not env_cfg_type:
             raise ValueError("env_cfg_type is required for the OpenWAM adapter.")
-        dim_info = get_robot_action_dim_info(env_cfg_type)
+        dim_info = policy_dimensions(model_cfg)
         if list(dim_info.get("arm_dim") or []) != _EXPECTED_ARM_DIMS or list(dim_info.get("ee_dim") or []) != _EXPECTED_EE_DIMS:
             raise ValueError(
                 "OpenWAM's RoboDojo checkpoint is dual-X5 only (arm_dim [6, 6], ee_dim [1, 1]); "
@@ -367,45 +369,38 @@ class Model(ModelPolicy):
     # ------------------------------------------------------------------
     # XPolicyLab protocol
     # ------------------------------------------------------------------
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
 
-    def update_obs_batch(self, obs_list):
-        if isinstance(obs_list, Mapping):
-            obs_list = [obs_list]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        obs_list = [named_observation(obs) for obs in obs_list]
         if not obs_list:
-            raise ValueError("update_obs_batch received an empty observation list.")
+            raise ValueError("update_obs received an empty observation list.")
         self._batch = {}
         self._order = []
-        for index, obs in enumerate(obs_list):
-            env_idx = int(obs.get("env_idx", index))
+        for env_idx, obs in zip(env_ids, obs_list, strict=True):
             self._batch[env_idx] = self._encode_obs(obs)
             self._order.append(env_idx)
 
-    def get_action(self):
-        env_idx = self._order[0] if self._order else 0
-        return self.get_action_batch([env_idx])[0]
-
-    def get_action_batch(self, env_idx_list=None):
-        if env_idx_list is None:
-            env_idx_list = list(self._order)
-        elif isinstance(env_idx_list, np.ndarray):
-            env_idx_list = env_idx_list.reshape(-1).tolist()
-        elif isinstance(env_idx_list, (int, np.integer)):
-            env_idx_list = [int(env_idx_list)]
+    def get_action(self, env_ids=None):
+        if env_ids is None:
+            env_ids = list(self._order)
+        elif isinstance(env_ids, np.ndarray):
+            env_ids = env_ids.reshape(-1).tolist()
+        elif isinstance(env_ids, (int, np.integer)):
+            env_ids = [int(env_ids)]
         else:
-            env_idx_list = list(env_idx_list)
-        env_idx_list = [int(e) for e in env_idx_list]
-        if not env_idx_list:
-            raise ValueError("get_action_batch received an empty env_idx_list.")
+            env_ids = list(env_ids)
+        env_ids = [int(e) for e in env_ids]
+        if not env_ids:
+            raise ValueError("get_action received an empty env_ids.")
 
-        missing = [e for e in env_idx_list if e not in self._batch]
+        missing = [e for e in env_ids if e not in self._batch]
         if missing:
-            raise ValueError(f"No stored observation for env_idx {missing}; call update_obs_batch first.")
-        payloads = [self._batch[e] for e in env_idx_list]
+            raise ValueError(f"No stored observation for env_idx {missing}; call update_obs first.")
+        payloads = [self._batch[e] for e in env_ids]
 
         if self.allow_dummy_policy:
-            return [self._hold_position_chunk(p) for p in payloads]
+            return action_chunks([self._hold_position_chunk(p) for p in payloads])
 
         conditions = [self._conditions(p) for p in payloads]
         result = self._engine.generate_batch(conditions)
@@ -413,10 +408,10 @@ class Model(ModelPolicy):
         if hasattr(actions, "cpu"):
             actions = actions.detach().cpu().numpy()
         actions = np.asarray(actions)
-        if actions.ndim != 3 or actions.shape[0] != len(env_idx_list) or actions.shape[2] != _EEF20_DIM:
+        if actions.ndim != 3 or actions.shape[0] != len(env_ids) or actions.shape[2] != _EEF20_DIM:
             raise RuntimeError(
                 f"generate_batch returned actions of shape {actions.shape}; "
-                f"expected (B={len(env_idx_list)}, T, {_EEF20_DIM})."
+                f"expected (B={len(env_ids)}, T, {_EEF20_DIM})."
             )
         # Same final legality projection the OpenWAM server applies (no-op when
         # the checkpoint declares no binary command dims).
@@ -425,7 +420,7 @@ class Model(ModelPolicy):
         n_exec = actions.shape[1]
         if self.replan_steps is not None:
             n_exec = min(self.replan_steps, n_exec)
-        return [self._eef20_chunk_to_native(actions[b, :n_exec]) for b in range(actions.shape[0])]
+        return action_chunks([self._eef20_chunk_to_native(actions[b, :n_exec]) for b in range(actions.shape[0])])
 
     def reset(self):
         self._batch = {}

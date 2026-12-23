@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action
 import json
 import os
 import sys
@@ -13,11 +14,6 @@ import numpy as np
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import candidate_checkpoint_roots
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 
 
 POLICY_DIR = Path(__file__).resolve().parent
@@ -139,6 +135,7 @@ class Model(ModelPolicy):
     stateful rollout: raw three-view observations, rolling nine-frame WAM
     history, action prediction, and transactional visual/event memory commits.
     """
+    max_num_envs = 1
 
     def __init__(self, model_cfg: dict[str, Any]):
         self.model_cfg = dict(model_cfg)
@@ -151,7 +148,7 @@ class Model(ModelPolicy):
         self.env_cfg_type = str(self.model_cfg.get("env_cfg_type") or "")
         if not self.env_cfg_type:
             raise ValueError("env_cfg_type is required")
-        self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         arm_dims = list(self.robot_action_dim_info["arm_dim"])
         ee_dims = list(self.robot_action_dim_info["ee_dim"])
         if arm_dims != [6, 6] or ee_dims != [1, 1]:
@@ -344,7 +341,7 @@ class Model(ModelPolicy):
         )
         self.generator = torch.Generator(
             device=torch.device(self.device)
-        ).manual_seed(int(self.model_cfg.get("seed") or 0))
+        ).manual_seed(int(self.model_cfg.get("inference_seed") or 0))
 
     def _native_observation(self, obs: dict[str, Any]) -> dict[str, Any]:
         vision = obs.get("vision")
@@ -358,12 +355,10 @@ class Model(ModelPolicy):
             cameras[native_name] = {
                 "rgb": _rgb_image(camera["color"], camera_name=xpl_name)
             }
-        state = pack_robot_state(
+        state = pack_observation(
             obs,
             self.action_type,
             self.robot_action_dim_info,
-            source_type="obs",
-            state_type="state",
         )
         state = np.asarray(state, dtype=np.float32).reshape(-1)
         if state.shape != (self.action_dim,):
@@ -436,7 +431,8 @@ class Model(ModelPolicy):
             result["observation"][name]["rgb"] = np.stack(padded, axis=0)
         return result
 
-    def update_obs(self, obs: dict[str, Any]) -> None:
+    def update_obs(self, obs_list, env_ids=None):
+        obs, = obs_list
         native = self._native_observation(obs)
         self.latest_observation = native
         self.latest_instruction = _instruction(obs, self.default_instruction)
@@ -460,13 +456,6 @@ class Model(ModelPolicy):
                     "Chunk boundary is not aligned to observation_interval"
                 )
             self._commit_completed_chunk()
-
-    def update_obs_batch(self, obs_list) -> None:
-        del obs_list
-        raise NotImplementedError(
-            "WorldScape_Policy_2 is stateful; use eval_batch=false and one "
-            "policy-server instance per environment"
-        )
 
     def _predict_flat_actions(self) -> np.ndarray:
         if self.latest_observation is None:
@@ -526,7 +515,7 @@ class Model(ModelPolicy):
             )
         return np.asarray(actions[: self.replan_steps], dtype=np.float32)
 
-    def get_action(self) -> list[dict[str, np.ndarray]]:
+    def get_action(self, env_ids=None):
         if self.chunk_active:
             raise RuntimeError(
                 "Cannot predict before the previously returned chunk is complete"
@@ -536,19 +525,11 @@ class Model(ModelPolicy):
         self.active_chunk_length = int(actions.shape[0])
         self.post_action_updates = 0
         self.latest_observation_buffered = False
-        return unpack_robot_state(
+        return [unpack_action(
             actions,
             self.action_type,
             self.robot_action_dim_info,
-            source_type="obs",
-        )
-
-    def get_action_batch(self, env_idx_list=None):
-        del env_idx_list
-        raise NotImplementedError(
-            "WorldScape_Policy_2 is stateful; batched multi-environment "
-            "evaluation is not supported"
-        )
+        )]
 
     def _commit_completed_chunk(self) -> None:
         if not self.chunk_active:

@@ -34,13 +34,15 @@ bash download_checkpoint.sh
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. Set `NUM_ENVS` to select the number of parallel slots.
+
 ```bash
 cd XPolicyLab/policy/SimpleMemVLA
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
   <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
 
 # Example
-bash eval.sh RoboDojo stack_bowls SimpleMemVLA-RoboDojo-Sim arx_x5 joint 0 0 0 simplememvla RoboDojo
+bash eval.sh RoboDojo stack_bowls SimpleMemVLA-RoboDojo-Sim arx_x5 0 0 0 simplememvla RoboDojo
 ```
 
 ## Configuration

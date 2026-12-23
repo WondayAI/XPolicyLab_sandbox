@@ -107,46 +107,13 @@ validate the training path, not convergence.
 
 ## Evaluation
 
-Download the pinned, public, ungated checkpoint. No Hugging Face login is needed:
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. Set `NUM_ENVS` to select the number of parallel slots.
 
 ```bash
-# bash download.sh <original|merged|training> [release-directory]
-bash download.sh original "$PWD/checkpoints/worldla-100k-decay"
-
-# bash eval.sh <bench> <task> <ckpt> <env_cfg> <action> <seed> \
-#   <policy_gpu> <env_gpu> <policy_env_or_python> <eval_env_or_python>
-EVAL_ENV_TYPE=debug bash eval.sh RoboTwin press_stapler worldla-100k-decay \
-  arx_x5 joint 0 0 0 "$PWD/.venv" /absolute/path/to/client-env
-
-# Repeat to exercise the official transport's encoded RGB input path.
-DEBUG_OBS_ENCODED=1 EVAL_ENV_TYPE=debug bash eval.sh \
-  RoboTwin press_stapler worldla-100k-decay arx_x5 joint 0 0 0 \
-  "$PWD/.venv" /absolute/path/to/client-env
-
-# Requires the native RoboTwin simulator, planners and assets in the parent workspace.
-WORLDLA_TASK_CONFIG=demo_clean WORLDLA_TEST_NUM=100 EVAL_ENV_TYPE=sim \
-  bash eval.sh RoboTwin press_stapler worldla-100k-decay arx_x5 joint 0 0 0 \
-  "$PWD/.venv" /absolute/path/to/robotwin-env
+cd XPolicyLab/policy/WorldLA
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
+  <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
 ```
-
-Set `WORLDLA_TASK_CONFIG=demo_randomized` for unseen instructions; do not
-remove clutter, change success rules, skip hard seeds or call setup crashes
-completed policy failures. This adapter calls the native
-`scripts/eval_policy_xpolicylab.py`. `run_robotwin.py` binds SAPIEN 3 rendering
-to visible `cuda:0`; it does not alter physics, assets, expert validation or
-task termination. `WORLDLA_TEST_NUM` defaults to 100; smaller values are only
-pipeline checks, not full benchmark scores. Result paths and accepted seeds
-are printed by the native evaluator.
-
-`serve.py` constructs the actual WorldLA policy **before** importing native
-transport/image libraries; the generic setup script's import order crashed
-on the tested mixed CUDA runtime. It then uses the unmodified official
-`PolicyServer`, codecs and WebSocket protocol. The eval/server/client argument
-order is unchanged. `deploy.py` executes complete K=10 chunks before replanning
-and supports explicit environment-ID batches (serial policy inference, not
-vectorized throughput). One server supports one coordinated evaluation stream;
-use separate ports for independent tasks. RoboDojo/real-robot performance is
-not claimed for this RoboTwin-specific checkpoint.
 
 ## Model Assets
 

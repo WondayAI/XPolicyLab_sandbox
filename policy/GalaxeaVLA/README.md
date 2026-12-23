@@ -38,16 +38,16 @@ Checkpoints land in `checkpoints/<bench_name>-<ckpt_name>-<env_cfg_type>-<action
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. Set `NUM_ENVS` to select the number of parallel slots.
+
 ```bash
 cd XPolicyLab/policy/GalaxeaVLA
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
   <policy_gpu_id> <env_gpu_id> <policy_uv_env_path> <eval_env_conda_env>
 
 # Example: evaluate a trained cotrain checkpoint on stack_bowls
-bash eval.sh RoboDojo stack_bowls RoboDojo-cotrain-arx_x5-joint-0 arx_x5 joint 0 0 0 <policy_uv_env_path> <eval_env_conda_env>
+bash eval.sh RoboDojo stack_bowls RoboDojo-cotrain-arx_x5-joint-0 arx_x5 0 0 0 <policy_uv_env_path> <eval_env_conda_env>
 ```
-
-`EVAL_ENV_TYPE=debug` runs the offline wiring check (no simulator); leave it unset or set `EVAL_ENV_TYPE=sim` for RoboDojo simulation. For split-machine deployment via `setup_eval_policy_server.sh` / `setup_eval_env_client.sh`, follow the [Deployment Flow](../../README.md#-deployment-flow).
 
 ## Configuration
 
@@ -67,4 +67,4 @@ Optional policy-specific environment overrides: `GALAXEA_DATASET_DIR`, `GALAXEA_
 
 ## Notes
 
-- The policy server runs from the GalaxeaVLA uv project env; pass its path as `<policy_uv_env_path>` instead of a conda env name.
+- The policy process runs from the GalaxeaVLA uv project env; pass its path as `<policy_uv_env_path>` instead of a conda env name.

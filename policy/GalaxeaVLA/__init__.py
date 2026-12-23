@@ -1,1 +1,1 @@
-"""XPolicyLab policy package."""
+from .model import Model as Policy

@@ -1,9 +1,9 @@
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import named_observation, action_chunks, policy_checkpoint
 import importlib.util
 import json
 import os
-from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Optional
 
@@ -16,7 +16,6 @@ from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.policy.Spirit_v15.spirit_v15.model import SpiritVLAPolicy
 
 _POLICY_DIR = Path(__file__).resolve().parent
-_CHECKPOINTS_DIR = _POLICY_DIR / "checkpoints"
 
 _TASK_INFO_MODULE_PATH = (
     Path(__file__).resolve().parent
@@ -68,7 +67,6 @@ def extract_image(observation: dict[str, Any], candidate_names: list[str]) -> An
 def ensure_hwc_uint8(image: Any) -> np.ndarray:
 
     image = np.asarray(image)
-
 
     if image.ndim != 3:
         raise ValueError(f"Expected image ndim=3, got shape {image.shape}")
@@ -144,17 +142,7 @@ def _extract_step_number(value: Any) -> int | None:
 
 
 def _resolve_spirit_checkpoint_dir(model_cfg: dict[str, Any]) -> Path:
-    ckpt_name = model_cfg.get("ckpt_name")
-    if not ckpt_name:
-        checkpoint_path = model_cfg.get("checkpoint_path") or model_cfg.get("model_path")
-        if checkpoint_path is None:
-            raise ValueError("ckpt_name, checkpoint_path, or model_path is required for Spirit_v15.")
-        checkpoint_path = Path(checkpoint_path).expanduser()
-        if not checkpoint_path.is_absolute():
-            checkpoint_path = (_POLICY_DIR / checkpoint_path).resolve()
-        return checkpoint_path.resolve()
-
-    checkpoint_root = (_CHECKPOINTS_DIR / str(ckpt_name)).expanduser().resolve()
+    checkpoint_root = policy_checkpoint(model_cfg, __file__)
     if not checkpoint_root.is_dir():
         return checkpoint_root
 
@@ -345,6 +333,8 @@ def _patch_spirit_backbone_config(config_path: Path, backbone_override: str | No
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg: dict[str, Any]):
         self.model_cfg = dict(model_cfg)
         self.device = self._get_device(self.model_cfg.get("device", "auto"))
@@ -425,7 +415,7 @@ class Model(ModelPolicy):
         if configured_path:
             return str(Path(configured_path).expanduser().resolve())
 
-        checkpoint_root = (_CHECKPOINTS_DIR / str(self.model_cfg.get("ckpt_name"))).expanduser().resolve() if self.model_cfg.get("ckpt_name") else checkpoint_dir
+        checkpoint_root = policy_checkpoint(self.model_cfg, __file__)
         candidates = [
             checkpoint_dir / "raw_embodiment_stats.json",
             checkpoint_dir / "embodiment_stats.json",
@@ -453,32 +443,28 @@ class Model(ModelPolicy):
                     f"Spirit_v15 norm stats not loaded for {name}; checkpoint is missing normalization buffers or load_state_dict did not restore them."
                 )
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
-        self._latest_env_idx_list = [obs.get("env_idx", index) for index, obs in enumerate(obs_list)]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        obs_list = [named_observation(obs) for obs in obs_list]
+        self._latest_env_idx_list = env_ids
         self._latest_obs_list = list(obs_list)
 
-    def get_action(self, **kwargs):
-        action_list = self.get_action_batch(env_idx_list=[self._latest_env_idx_list[0]], **kwargs)
-        return action_list[0]
-
-    def get_action_batch(self, env_idx_list=None, **kwargs):
+    def get_action(self, env_ids=None):
         if self._latest_obs_list is None:
-            raise AssertionError("update_obs or update_obs_batch first!")
+            raise AssertionError("update_obs first!")
 
-        env_idx_list = env_idx_list or self._latest_env_idx_list
+        env_ids = self._latest_env_idx_list if env_ids is None else env_ids
         action_list = []
 
-        for batch_index, _ in enumerate(env_idx_list):
+        for env_id in env_ids:
+            batch_index = self._latest_env_idx_list.index(env_id)
             observation = self._latest_obs_list[batch_index]
             result = self.infer(
                 observation=observation,
                 instruction=resolve_prompt(observation, self.default_prompt),
-                task_name=observation.get("task_name"),
+                task_name=self.default_task_name,
             )
-            
+
             action_list.append(
                 self._decode_action_chunk(
                     result["actions"],
@@ -487,14 +473,12 @@ class Model(ModelPolicy):
                 )
             )
 
-        return action_list
+        return action_chunks(action_list)
 
     def reset(self):
         self._latest_obs_list = None
         self._latest_env_idx_list = [0]
 
-    def reset_obsrvationwindows(self):
-        self.reset()
 
     def infer(
         self,

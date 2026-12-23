@@ -166,39 +166,15 @@ if [[ ! -f "${checkpoint_path}" ]]; then
     exit 1
 fi
 
-export STARVLA_CKPT_PATH="${checkpoint_path}"
-export STARVLA_INCLUDE_STATE="True"
-export STARVLA_UNNORM_KEY="arx_x5"
-export STARVLA_EXECUTE_HORIZON="16"
-export STARVLA_IMAGE_SIZE="[224,224]"
-export STARVLA_DIRECT_ROBODOJO_CLIENT="1"
 if [[ "${variant}" == "pi_v3" ]]; then
     export STARVLA_REQUIRED_PI_V3_FORWARD="canonical_interleaved"
-else
-    unset STARVLA_REQUIRED_PI_V3_FORWARD || true
 fi
-
-unset EVAL_NUM || true
-
-echo "[starVLA HF] runtime: RGB, raw 14D state -> server q99 normalization, h50/execute16"
-echo "[starVLA HF] checkpoint: ${STARVLA_CKPT_PATH}"
-
-robodojo_args=(
-    eval
-    --policy-dir "${POLICY_DIR}"
-    --task "${task_name}"
-    --ckpt "${ckpt_label}"
-    --env-cfg arx_x5
-    --action-type joint
-    --seed "${seed}"
-    --policy-gpu "${policy_gpu_id}"
-    --env-gpu "${env_gpu_id}"
-    --policy-env "${policy_env_ref}"
-    --eval-env "${eval_env_ref}"
-    --eval-num "${eval_num}"
-)
+export EVAL_NUM="$eval_num"
+command=(bash "$POLICY_DIR/eval.sh" RoboDojo "$task_name" "$checkpoint_path" arx_x5 "$seed"
+         "$policy_gpu_id" "$env_gpu_id" "$policy_env_ref" "$eval_env_ref")
 if [[ "${STARVLA_HF_DRY_RUN:-0}" == "1" ]]; then
-    robodojo_args+=(--dry-run)
+    printf '%q ' "${command[@]}"
+    echo
+    exit 0
 fi
-
-exec bash "${BENCH_ROOT}/scripts/robodojo.sh" "${robodojo_args[@]}"
+exec "${command[@]}"

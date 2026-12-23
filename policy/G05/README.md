@@ -2,9 +2,9 @@
 
 **Contributor:** OpenGalaxea | **Paper:** Not applicable | **arXiv:** Not applicable | **Original code:** See vendored `G05/`.
 
-This adapter serves G05 checkpoints through the XPolicyLab websocket policy-server interface. Integration scripts live at this directory level; the vendored public G05 implementation lives in `G05/`.
+This adapter loads G05 checkpoints in the local RoboSandbox policy process. Integration scripts live at this directory level; the vendored public G05 implementation lives in `G05/`.
 
-Shared conventions — argument meanings, checkpoint naming, split-machine deployment, and `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
+Shared conventions — argument meanings, checkpoint naming, and `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
 
 ## Installation
 
@@ -150,6 +150,8 @@ RoboDojo-real support in this release is evaluation-only. Use the released real 
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `NUM_ENVS` to select the number of parallel slots.
+
 Offline adapter check:
 
 ```bash
@@ -159,7 +161,7 @@ export G05_PYTHON=/path/to/python
 export G05_CKPT_PATH=/path/to/extracted/checkpoint
 export ROBODOJO_G05_ACTION_SOURCE=fm
 
-bash eval.sh RoboDojo stack_bowls checkpoint arx_x5 joint 0 0 0 \
+bash eval.sh RoboDojo stack_bowls "$G05_CKPT_PATH" arx_x5 0 0 0 \
   "$G05_PYTHON" base
 ```
 
@@ -172,11 +174,13 @@ export G05_PYTHON=/path/to/python
 export G05_CKPT_PATH=/path/to/extracted/checkpoint
 export ROBODOJO_G05_ACTION_SOURCE=fm
 
-bash eval.sh RoboDojo stack_bowls checkpoint arx_x5 joint 0 0 0 \
+bash eval.sh RoboDojo stack_bowls "$G05_CKPT_PATH" arx_x5 0 0 0 \
   "$G05_PYTHON" sim
 ```
 
-For split-machine deployment via `setup_eval_policy_server.sh` and `setup_eval_env_client.sh`, follow the [Deployment Flow](../../README.md#-deployment-flow).
+
+
+Set `ROBODOJO_G05_OBS_OFFSETS` to the checkpoint’s ordered offsets in control steps, such as `-150,-100,-50,0`. The default uses consecutive frames. Early samples use frame zero.
 
 ## Notes
 

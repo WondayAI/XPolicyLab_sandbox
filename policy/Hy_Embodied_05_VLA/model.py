@@ -23,7 +23,7 @@ Data path per inference (mirrors Hy-VLA's own robotwin_eval adapter):
     -> RT-relative -> absolute UMI PosQuat -> inverse_umi_transform (-> RoboDojo)
     -> xyzw->wxyz -> per-step {left,right}_ee_pose (wxyz) + {left,right}_ee_joint_state dicts
 
-Batched inference: ``update_obs_batch`` / ``get_action_batch`` maintain
+Batched inference: ``update_obs`` / ``get_action`` maintain
 *per-env* observation and MEM history buffers keyed by ``env_idx`` so that
 parallel rollouts never contaminate each other's temporal context. Each env's
 chunk is decoded independently, then the results are assembled in the same
@@ -31,6 +31,7 @@ order as the requested ``env_idx`` list.
 """
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, named_observation, action_chunks
 import os
 import sys
 from collections import deque
@@ -41,7 +42,6 @@ import numpy as np
 import torch
 
 from XPolicyLab.policy_template import ModelPolicy
-from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
 # Hy-Embodied source tree resolution order:
 #   1. model_cfg["hy_root"] (deploy.yml)
@@ -166,6 +166,8 @@ def _resolve_path(path_like: str | Path, base: str | Path) -> str:
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg: dict[str, Any]):
         self.cfg = model_cfg
         self.action_type = model_cfg.get("action_type", "ee")
@@ -180,7 +182,7 @@ class Model(ModelPolicy):
 
         # Dual-arm check: arx_x5 -> dual_x5 -> arm_dim [6,6], ee_dim [1,1].
         if self.env_cfg_type is not None:
-            self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+            self.robot_action_dim_info = policy_dimensions(model_cfg)
             n_arms = len(self.robot_action_dim_info["arm_dim"])
             assert n_arms == 2, (
                 f"Hy-VLA is a dual-arm policy; env_cfg_type={self.env_cfg_type!r} "
@@ -372,13 +374,9 @@ class Model(ModelPolicy):
             "raw_images.hand_right": right,
         }
 
-    def update_obs(self, obs):
-        # Single-env path: env_idx defaults to 0 if the env didn't tag it.
-        if "env_idx" not in obs:
-            obs = {**obs, "env_idx": 0}
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        obs_list = [named_observation(obs) for obs in obs_list]
         """Encode and store the latest observation for each env.
 
         Per-env keying is what makes batched inference correct: with one shared
@@ -388,7 +386,7 @@ class Model(ModelPolicy):
         each network forward so intermediate observations do not create extra
         history entries.
         """
-        self._latest_env_idx_list = [obs.get("env_idx", i) for i, obs in enumerate(obs_list)]
+        self._latest_env_idx_list = env_ids
         for env_idx, obs in zip(self._latest_env_idx_list, obs_list):
             batch = self.encode_obs(obs)
             self._obs_by_env[env_idx] = batch
@@ -398,30 +396,22 @@ class Model(ModelPolicy):
     # ------------------------------------------------------------------
     # Action generation
     # ------------------------------------------------------------------
-    def get_action(self, **kwargs):
+
+    def get_action(self, env_ids=None):
         if not self._obs_by_env:
             raise AssertionError("call update_obs first")
-        env_idx = self._latest_env_idx_list[0]
-        chunk16 = self._infer_chunk_wxyz(env_idx)          # (T, 16) wxyz
-        return self._chunk_to_action_dicts(chunk16)
-
-    def get_action_batch(self, env_idx_list=None, **kwargs):
-        if not self._obs_by_env:
-            raise AssertionError("call update_obs_batch first")
         # Decode each env independently against its own obs + history buffer.
-        # Default to the env order from the most recent update_obs_batch.
-        if env_idx_list is None:
-            env_idx_list = kwargs.get("obs")
-        if env_idx_list is None:
-            env_idx_list = self._latest_env_idx_list
-        elif isinstance(env_idx_list, np.ndarray):
-            env_idx_list = env_idx_list.reshape(-1).tolist()
-        elif isinstance(env_idx_list, (int, np.integer)):
-            env_idx_list = [int(env_idx_list)]
+        # Default to the env order from the most recent update_obs.
+        if env_ids is None:
+            env_ids = self._latest_env_idx_list
+        elif isinstance(env_ids, np.ndarray):
+            env_ids = env_ids.reshape(-1).tolist()
+        elif isinstance(env_ids, (int, np.integer)):
+            env_ids = [int(env_ids)]
         else:
-            env_idx_list = list(env_idx_list)
-        return [self._chunk_to_action_dicts(self._infer_chunk_wxyz(env_idx))
-                for env_idx in env_idx_list]
+            env_ids = list(env_ids)
+        return action_chunks([self._chunk_to_action_dicts(self._infer_chunk_wxyz(env_idx))
+                for env_idx in env_ids])
 
     def _chunk_to_action_dicts(self, chunk16_wxyz: np.ndarray) -> list[dict]:
         steps = []

@@ -1,15 +1,7 @@
 policy_name: ResWAM
-protocol: ws
-host: localhost
-port: null
-bench_name: null
-task_name: null
 ckpt_name: null
-env_cfg_type: null
-seed: null
 action_type: joint
-gpu_id: null
-eval_batch: true
+checkpoint_seed: 0
 
 # ResWAM inference protocol (paper / leaderboard runs): predict 32 steps, execute the first 10.
 execute_horizon: 10
@@ -22,3 +14,4 @@ checkpoint_path: null
 checkpoint_sha256: null
 # Optional: normalization statistics; defaults to codec_statistics.json next to model.pt.
 codec_statistics_path: null
+inference_seed: 0

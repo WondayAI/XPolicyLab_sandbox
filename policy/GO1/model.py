@@ -1,7 +1,7 @@
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action
 import os
 import sys
 
-import cv2
 import numpy as np
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -13,12 +13,7 @@ if _AGIBOT_DIR not in sys.path:
 from evaluate.deploy import GO1Infer
 
 from XPolicyLab.policy_template import ModelPolicy
-from XPolicyLab.utils.checkpoint_resolver import ckpt_name_is_path
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
+from XPolicyLab.utils.checkpoint_resolver import build_run_dir_name, ckpt_name_is_path
 
 
 def _normalize_optional_path(value):
@@ -78,21 +73,9 @@ def _candidate_run_basenames(model_cfg):
     ckpt_name = str(model_cfg.get("ckpt_name") or "")
     names = [ckpt_name] if ckpt_name else []
 
-    bench_name = model_cfg.get("bench_name") or model_cfg.get("dataset_name")
-    env_cfg_type = model_cfg.get("env_cfg_type")
-    action_type = model_cfg.get("action_type")
-    seed = model_cfg.get("seed")
-
-    if all(value not in (None, "") for value in (bench_name, ckpt_name, env_cfg_type, action_type, seed)):
-        standard_name = f"{bench_name}-{ckpt_name}-{env_cfg_type}-{action_type}-{seed}"
-        if ckpt_name != standard_name:
-            names.append(standard_name)
-
-        expert_data_num = model_cfg.get("expert_data_num")
-        if expert_data_num not in (None, ""):
-            legacy_name = f"{bench_name}-{ckpt_name}-{env_cfg_type}-{expert_data_num}-{action_type}-{seed}"
-            if ckpt_name != legacy_name:
-                names.append(legacy_name)
+    standard_name = build_run_dir_name(model_cfg)
+    if standard_name:
+        names.append(standard_name)
 
     return list(dict.fromkeys(names))
 
@@ -169,13 +152,15 @@ def _resolve_model_assets(model_cfg):
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg):
         self.model_cfg = model_cfg
         self.action_type = model_cfg["action_type"]
         self.env_cfg_type = model_cfg["env_cfg_type"]
         self.default_prompt = model_cfg.get("prompt") or "Do your job."
 
-        self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         assert len(self.robot_action_dim_info["arm_dim"]) == len(self.robot_action_dim_info["ee_dim"]), \
             "Arm and EE action dimensions must match"
 
@@ -184,7 +169,6 @@ class Model(ModelPolicy):
 
         self.model = self._load_model(model_cfg)
 
-        self._obs_buffer = None
         self._obs_buffer_batch = {}
         self._latest_env_idx_list = [0]
 
@@ -202,51 +186,32 @@ class Model(ModelPolicy):
 
         return GO1Infer(model_path=model_path, data_stats_path=data_stats_path)
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
-        self._latest_env_idx_list = [obs.get("env_idx", i) for i, obs in enumerate(obs_list)]
-        for obs in obs_list:
-            env_idx = obs.get("env_idx", 0)
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        self._latest_env_idx_list = env_ids
+        for env_idx, obs in zip(env_ids, obs_list, strict=True):
             encoded = _encode_obs(
                 obs, self.action_type, self.robot_action_dim_info, self.default_prompt, self.ctrl_freq
             )
             self._obs_buffer_batch[env_idx] = encoded
 
-    def get_action(self):
-        action_list = self.get_action_batch(env_idx_list=[self._latest_env_idx_list[0]])
-        return action_list[0]
-
-    def get_action_batch(self, env_idx_list=None):
-        if env_idx_list is None:
-            env_idx_list = self._latest_env_idx_list
+    def get_action(self, env_ids=None):
+        if env_ids is None:
+            env_ids = self._latest_env_idx_list
 
         action_batch = []
-        for env_idx in env_idx_list:
+        for env_idx in env_ids:
             if env_idx not in self._obs_buffer_batch:
                 raise RuntimeError(f"No observation buffered for env_idx={env_idx}. Call update_obs first.")
 
             payload = self._obs_buffer_batch[env_idx]
             actions = self.model.inference(payload)
 
-            action_steps = []
-            for step_idx in range(actions.shape[0]):
-                step_action = actions[step_idx]
-                action_dict = unpack_robot_state(
-                    step_action,
-                    self.action_type,
-                    self.robot_action_dim_info,
-                    source_type="obs",
-                )
-                action_steps.append(action_dict)
-
-            action_batch.append(action_steps)
+            action_batch.append(unpack_action(actions[:self.action_chunk_size], self.action_type, self.robot_action_dim_info))
 
         return action_batch
 
     def reset(self):
-        self._obs_buffer = None
         self._obs_buffer_batch = {}
         self._latest_env_idx_list = [0]
         print("[GO1 Model] Reset")
@@ -257,10 +222,12 @@ def _encode_obs(observation, action_type, robot_action_dim_info, default_prompt,
     vision = observation.get("vision", {})
 
     top_img = _extract_and_prepare_image(vision, ["cam_head"])
+    if top_img is None:
+        raise ValueError("GO1 requires a cam_head RGB image")
     left_img = _extract_and_prepare_image(vision, ["cam_left_wrist"])
     right_img = _extract_and_prepare_image(vision, ["cam_right_wrist"])
 
-    state = pack_robot_state(observation, action_type, robot_action_dim_info, source_type="obs")
+    state = pack_observation(observation, action_type, robot_action_dim_info)
     state = state.astype(np.float32).reshape(1, -1)
 
     instruction = observation.get("instruction", observation.get("instructions", default_prompt))

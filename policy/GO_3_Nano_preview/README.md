@@ -4,7 +4,7 @@
 
 `GO_3_Nano_preview` provides inference and supervised fine-tuning (SFT) for RoboTwin joint control. Three RGB camera views, robot joint/gripper state, and a task instruction are used to produce absolute joint-action chunks. The Python implementation and SFT code are bundled in `go3_nano_preview/`.
 
-Shared conventions — argument meanings, checkpoint naming, split-machine deployment, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md).
+Shared conventions — argument meanings, checkpoint naming, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md).
 
 The examples below run from the XPolicyLab root directory. Scripts locate their configuration relative to their own location, so they also work when called by absolute path from another directory. Evaluation requires a complete XPolicyLab/RoboTwin environment.
 
@@ -139,31 +139,15 @@ The final step count must exceed the saved step count. Resuming restores the mod
 
 ## Evaluation
 
-Fill in the inference assets, environments, robot profile, and task in [configs/runtime.conf](configs/runtime.conf) once. Then run the evaluator directly, including from a new terminal:
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `NUM_ENVS` to select the number of parallel slots.
+
+Set the local inference asset paths in [configs/runtime.conf](configs/runtime.conf). Pass the exported checkpoint directory as `ckpt_name`.
 
 ```bash
-bash policy/GO_3_Nano_preview/eval.sh
+cd XPolicyLab/policy/GO_3_Nano_preview
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
+  <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
 ```
-
-The script loads the configuration, starts the official policy server, waits for it, runs the environment client, and stops the server on completion or failure. `EVAL_ENV_TYPE=sim` is the default. To inspect the resolved commands or run the synthetic Debug client:
-
-```bash
-bash policy/GO_3_Nano_preview/eval.sh --dry-run
-EVAL_ENV_TYPE=debug bash policy/GO_3_Nano_preview/eval.sh
-DEBUG_OBS_ENCODED=1 EVAL_ENV_TYPE=debug bash policy/GO_3_Nano_preview/eval.sh
-```
-
-`--dry-run` checks required arguments and prints commands; it does not validate weights or start a server. Debug evaluation still loads the real policy checkpoint and is not a task success-rate measurement.
-
-The standard ten-argument XPolicyLab interface remains supported. These arguments override their corresponding defaults in `runtime.conf`; model asset paths continue to come from that file:
-
-```bash
-bash policy/GO_3_Nano_preview/eval.sh \
-  <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
-  <policy_gpu_id> <env_gpu_id> <policy_env> <eval_env>
-```
-
-The adapter uses `model.py`, `deploy.py`, and [deploy.yml](deploy.yml). For separate machines, use `setup_eval_policy_server.sh` and `setup_eval_env_client.sh` as described in the [Deployment Flow](../../README.md#-deployment-flow); each script automatically loads its local `configs/runtime.conf`.
 
 ## Model Assets
 
@@ -201,15 +185,11 @@ Save the file and run the desired script. No separate path-setup command is requ
 | Setting | Purpose |
 | --- | --- |
 | `POLICY_ENV` | Policy environment directory containing `bin/python` |
-| `CKPT_PATH` | Checkpoint directory used by no-argument evaluation |
+| `CKPT_PATH` | Checkpoint directory used by upstream tools |
 | `VIDEO_PRETRAIN_PATH`, `ACTION_PRETRAIN_PATH` | Inference initialization files; default to files under `CKPT_PATH` |
 | `VLM_MODEL_PATH`, `VAE_PATH` | Complete VLM and VAE model directories |
 | `STATS_TRACKER_PATH` | VAE latent statistics; defaults to `$VAE_PATH/latent_stats.pth` |
 | `XPL_ROOT` | XPolicyLab root, normally inferred from the policy location |
-| `EVAL_ENV` | Simulation/Debug Python environment directory |
-| `ROBOTWIN_ACTIVATE_SCRIPT` | Optional simulator activation script |
-| `EVAL_ENV_CFG_TYPE` | Profile filename stem supplied by the simulator |
-| `EVAL_TASK`, `EVAL_SEED`, `POLICY_GPU_ID`, `EVAL_GPU_ID` | Evaluation task, seed, and GPU defaults |
 | `SFT_VIDEO_PRETRAIN_PATH`, `SFT_ACTION_PRETRAIN_PATH` | Training initialization weights |
 | `SFT_JSONL_PATH`, `SFT_DATA_ROOT` | Training metadata and episode data root |
 | `SFT_VAL_JSONL_PATH`, `SFT_VAL_DATA_ROOT` | Validation metadata and episode data root |
@@ -222,10 +202,10 @@ Training and validation metadata must match their respective data roots. Both va
 
 Training, validation, and inference read bundled state/action statistics from [assets/stats/robotwin.json](assets/stats/robotwin.json). The separate `STATS_TRACKER_PATH` contains VAE latent statistics.
 
-Model behavior is configured in [deploy.yml](deploy.yml): `policy_name: GO_3_Nano_preview`, `protocol: ws`, `eval_batch: false`, three camera keys, `image_size: [256, 384]`, `action_horizon: 52`, and `num_ae_steps: 5` are the adapter defaults.
+Model behavior is configured in [deploy.yml](deploy.yml): `policy_name: GO_3_Nano_preview`, three camera keys, `image_size: [256, 384]`, `action_horizon: 52`, and `num_ae_steps: 5` are the adapter defaults.
 
 ## Notes
 
 - The shared setup at the end of `runtime.conf` selects the policy interpreter and sets Python import paths, offline model loading, and bundled statistics. Entry scripts load it automatically.
-- `go3_nano_preview/serve_GO-3.py` remains part of the inference implementation: `model.py` imports its model-building functions. Official evaluation is launched through `eval.sh` or the two `setup_eval_*.sh` scripts.
+- `go3_nano_preview/serve_GO-3.py` remains part of the inference implementation: `model.py` imports its model-building functions. Official evaluation is launched through `eval.sh`.
 - [configs/deploy.yml](configs/deploy.yml) belongs to the low-level standalone Python service; the official XPolicyLab adapter uses the policy-root `deploy.yml`.

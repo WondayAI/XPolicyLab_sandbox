@@ -1,40 +1,8 @@
-# Deployment contract for HWM_CogWAM (CogWAM served through XPolicyLab).
-#
-# Adapted from CogWAM's own `configs/robodojo_deploy.yml`, which documents
-# this exact contract against the released
-# `cogwam_robodojo_causal_dino_mot_h25_eventmem_dino_multilayer_50k_v1`
-# checkpoint. Everything below `unnorm_key` is a hard ABI check performed by
-# `cogwam.eval.robodojo_policy.Model.__init__` against the CogWAM backend
-# server's handshake metadata — not an image-processing suggestion — and is
-# not meant to be retuned per-run.
-#
-# `eval.sh` overrides the per-invocation identity fields (host/port,
-# bench/task/ckpt/env_cfg/action_type/seed/gpu_id). `setup_eval_policy_server.sh`
-# additionally overrides `policy_server_host` / `policy_server_port`
-# (address of the CogWAM backend it just started) and
-# `expected_checkpoint_path` (the resolved checkpoint directory) at launch
-# time — do not hand-edit those three here.
-
 policy_name: HWM_CogWAM
-protocol: ws
-host: localhost
-port: null
-bench_name: null
-task_name: null
 ckpt_name: null
-env_cfg_type: null
 action_type: joint
-gpu_id: null
-seed: null
-eval_batch: false
-
-# Filled by setup_eval_policy_server.sh once the CogWAM backend server is up.
-policy_server_host: null
-policy_server_port: null
-# Filled by setup_eval_policy_server.sh with the resolved checkpoint
-# directory; Model.__init__ then asserts the backend loaded the exact same
-# path (cogwam/eval/robodojo_policy.py:_validate_checkpoint_selection).
-expected_checkpoint_path: null
+checkpoint_seed: 0
+checkpoint_path: null
 
 unnorm_key: new_embodiment
 use_ddim: true

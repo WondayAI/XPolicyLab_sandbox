@@ -1,3 +1,4 @@
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action, policy_checkpoint
 import os
 import sys
 from pathlib import Path
@@ -13,17 +14,10 @@ for _path in (str(_REPO_ROOT),):
         sys.path.insert(0, _path)
 
 from XPolicyLab.policy_template import ModelPolicy
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 
-from .lingbot_va.evaluation.robotwin.websocket_client_policy import WebsocketClientPolicy
+from .prepare_merged_ckpt import build_merged_ckpt
 from .lingbot_va.wan_va.configs import VA_CONFIGS
 
-DEFAULT_VA_SERVER_HOST = "127.0.0.1"
-DEFAULT_VA_SERVER_PORT = 10001
 DEFAULT_CONFIG_NAME = "robotwin30_train"
 
 # 30-dim LingBot layout -> 14-dim RoboDojo joint.
@@ -83,15 +77,11 @@ def encode_obs(observation, action_type, robot_action_dim_info, default_prompt):
         ),
     }
 
-    if robot_action_dim_info is None:
-        state = np.zeros((1,), dtype=np.float32)
-    else:
-        state = pack_robot_state(
-            observation,
-            action_type,
-            robot_action_dim_info,
-            source_type="obs",
-        ).astype(np.float32)
+    state = pack_observation(
+        observation,
+        action_type,
+        robot_action_dim_info,
+    ).astype(np.float32)
 
     prompt = observation.get("instruction") or observation.get("prompt") or default_prompt
 
@@ -105,7 +95,8 @@ def encode_obs(observation, action_type, robot_action_dim_info, default_prompt):
 
 
 class Model(ModelPolicy):
-    """RoboDojo bridge client -> official wan_va_server (WebsocketPolicyServer)."""
+    """Run the official Wan VA inference engine with one per-session KV cache."""
+    max_num_envs = 1
 
     def __init__(self, model_cfg) -> None:
         self.model_cfg = dict(model_cfg)
@@ -125,15 +116,7 @@ class Model(ModelPolicy):
         self.action_dim = int(self.job_config.action_dim)
         self.action_per_frame = int(self.job_config.action_per_frame)
 
-        env_cfg = self.model_cfg.get("env_cfg")
-        if env_cfg is None:
-            self.robot_action_dim_info = None
-        else:
-            try:
-                self.robot_action_dim_info = get_robot_action_dim_info(env_cfg)
-            except FileNotFoundError:
-                print(f"[WARN] env_cfg '{env_cfg}' not found, fallback to raw action mode.")
-                self.robot_action_dim_info = None
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
 
         self.observation_window: list[dict[str, Any]] | None = None
         self._latest_env_idx_list: list[int] = [0]
@@ -157,35 +140,32 @@ class Model(ModelPolicy):
             self._imagined_dir = result_dir / "imagined"
             self._imagined_dir.mkdir(parents=True, exist_ok=True)
 
-        self.va_server_host = self.model_cfg.get("va_server_host", DEFAULT_VA_SERVER_HOST)
-        self.va_server_port = int(self.model_cfg.get("va_server_port", DEFAULT_VA_SERVER_PORT))
+        from tempfile import TemporaryDirectory
 
-        print(f"[LingBot_VA] rollout_mode={self.rollout_mode}", flush=True)
-        print(
-            f"[LingBot_VA] va_server=ws://{self.va_server_host}:{self.va_server_port}, "
-            f"config_name={config_name}",
-            flush=True,
-        )
-        print(f"[LingBot_VA] save_imagined_video={self.save_imagined_video}, "
-              f"model_cfg keys={list(self.model_cfg.keys())[:10]}", flush=True)
+        # The vendored engine imports its own top-level modules (including utils).
+        sys.path.insert(0, str(_CUR_DIR / "lingbot_va" / "wan_va"))
+        from .lingbot_va.wan_va.wan_va_server import VA_Server, init_distributed
 
-        self._ws = self._connect_client()
-        print(
-            f"[LingBot_VA] keyframe_stride={self._resolve_keyframe_stride()}, "
-            f"chunk_exec_steps={self._resolve_chunk_exec_steps()}, "
-            f"initial_action_skip={self._resolve_initial_action_skip()}",
-            flush=True,
-        )
+        self._weights = TemporaryDirectory(prefix="lingbot-va-")
+        base = os.environ.get("LINGBOT_VA_BASE_MODEL_PATH") or model_cfg["base_model_path"]
+        merged = build_merged_ckpt(str(policy_checkpoint(model_cfg, __file__)), base,
+                                   Path(self._weights.name) / "model")
+        self.job_config.wan22_pretrained_model_name_or_path = str(merged)
+        self.job_config.save_root = str(_CUR_DIR / "visualization")
+        self.job_config.rank = self.job_config.local_rank = 0
+        self.job_config.world_size = 1
+        init_distributed(1, 0, 0)
+        self.model = VA_Server(self.job_config)
 
-    def _connect_client(self) -> WebsocketClientPolicy:
-        return WebsocketClientPolicy(
-            host=self.va_server_host,
-            port=self.va_server_port,
-        )
+    def close(self):
+        import torch.distributed as dist
+
+        dist.destroy_process_group()
+        self._weights.cleanup()
 
     def _soft_reset_inference_state(self):
         """Clear server KV/VAE state (receding-horizon replan)."""
-        self._ws.infer({"reset": True, "prompt": self.default_prompt})
+        self.model.infer({"reset": True, "prompt": self.default_prompt})
         self._skip_leading_chunk_on_next_action = True
         self._first_observation = None
         self._latest_raw_action_chunk = None
@@ -292,7 +272,7 @@ class Model(ModelPolicy):
         payload = self._to_engine_obs(observation)
         if self.save_imagined_video:
             payload["save_visualization"] = True
-        result = self._ws.infer(payload)
+        result = self.model.infer(payload)
         self._latest_raw_action_chunk = np.asarray(result["action"])
         if self.save_imagined_video and result.get("video") is not None:
             self._save_imagined_chunk(np.asarray(result["video"]))
@@ -364,7 +344,7 @@ class Model(ModelPolicy):
 
         cache_obs = self._to_engine_obs_batch(key_frames, state=self._latest_raw_action_chunk)
         cache_obs["compute_kv_cache"] = True
-        self._ws.infer(cache_obs)
+        self.model.infer(cache_obs)
         self._exec_obs_buffer = []
 
     def infer(self, observation):
@@ -375,11 +355,9 @@ class Model(ModelPolicy):
             return dict(action=None)
         return dict(action=self._predict_chunk(observation))
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
-        self._latest_env_idx_list = [obs.get("env_idx", index) for index, obs in enumerate(obs_list)]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        self._latest_env_idx_list = env_ids
         encoded_obs_list = [
             encode_obs(obs, self.action_type, self.robot_action_dim_info, self.default_prompt)
             for obs in obs_list
@@ -398,15 +376,15 @@ class Model(ModelPolicy):
         # prompt override; fall back to configured prompt, then default_prompt.
         prompt = observation.get("task") or self._prompt_override or self.default_prompt
         print(f"[LingBot_VA] reset server with instruction: {prompt!r}", flush=True)
-        self._ws.infer({"reset": True, "prompt": prompt})
+        self.model.infer({"reset": True, "prompt": prompt})
         self._skip_leading_chunk_on_next_action = True
         self._latest_raw_action_chunk = None
         self._exec_obs_buffer = []
         self._chunk_seq = 0
 
-    def get_action(self, **kwargs):
+    def get_action(self, env_ids=None):
         if self.observation_window is None:
-            raise AssertionError("update_obs or update_obs_batch first!")
+            raise AssertionError("update_obs first!")
 
         if self.rollout_mode == "receding_horizon":
             self._soft_reset_inference_state()
@@ -419,23 +397,12 @@ class Model(ModelPolicy):
                 self._commit_executed_frames()
             action_chunk = self._predict_chunk(self._first_observation)
 
-        if self.robot_action_dim_info is None:
-            return action_chunk
 
-        return unpack_robot_state(
+        return [unpack_action(
             action_chunk,
             self.action_type,
             self.robot_action_dim_info,
-            source_type="obs",
-        )
-
-    def get_action_batch(self, env_idx_list=None, **kwargs):
-        # Required ModelPolicy hook. The previous implementation inferred env0
-        # once and copied that chunk to every env; do not restore that behavior.
-        raise NotImplementedError(
-            "LingBot_VA wan_va_server keeps one global KV/VAE cache and cannot "
-            "evaluate multiple envs in one process. Keep eval_batch: false in deploy.yml."
-        )
+        )]
 
     def get_action_per_frame(self):
         return self.action_per_frame
@@ -443,14 +410,8 @@ class Model(ModelPolicy):
     def get_keyframe_interval(self):
         return self._resolve_keyframe_stride()
 
-    def reset(self, checkpoint_path=None) -> None:
-        if checkpoint_path is not None:
-            print(
-                "[WARN] checkpoint_path reload is not supported in websocket bridge mode; "
-                "restart wan_va_server with the new checkpoint.",
-                flush=True,
-            )
-        self._ws.infer({"reset": True, "prompt": self.default_prompt})
+    def reset(self):
+        self.model.infer({"reset": True, "prompt": self.default_prompt})
         self.observation_window = None
         self._latest_env_idx_list = [0]
         self._skip_leading_chunk_on_next_action = True

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import named_observation, action_chunks
 import importlib.util
 import json
 import sys
@@ -307,6 +308,8 @@ def _gr00t_action_to_env(action: dict[str, np.ndarray], action_type: str) -> lis
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg: dict[str, Any]):
         self.model_cfg = model_cfg
         self.action_type = model_cfg.get("action_type", "joint")
@@ -345,27 +348,23 @@ class Model(ModelPolicy):
         except Exception:
             return False
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
-        self._latest_env_idx_list = [obs.get("env_idx", index) for index, obs in enumerate(obs_list)]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        obs_list = [named_observation(obs) for obs in obs_list]
+        self._latest_env_idx_list = env_ids
         self._obs_list = [_encode_observation(obs, self.default_prompt) for obs in obs_list]
 
-    def get_action(self, **kwargs):
+    def get_action(self, env_ids=None, **kwargs):
         if not self._obs_list:
-            raise AssertionError("update_obs or update_obs_batch first!")
-        return self.get_action_batch(env_idx_list=[self._latest_env_idx_list[0]], **kwargs)[0]
+            raise AssertionError("update_obs first!")
 
-    def get_action_batch(self, env_idx_list=None, **kwargs):
-        if not self._obs_list:
-            raise AssertionError("update_obs or update_obs_batch first!")
-
+        ids = self._latest_env_idx_list if env_ids is None else env_ids
+        selected = [self._obs_list[self._latest_env_idx_list.index(i)] for i in ids]
         action_list = []
-        for encoded_obs in self._obs_list:
+        for encoded_obs in selected:
             gr00t_action, _ = self.policy.get_action(encoded_obs, **kwargs)
             action_list.append(_gr00t_action_to_env(gr00t_action, self.action_type))
-        return action_list
+        return action_chunks(action_list)
 
     def reset(self):
         self._obs_list = []

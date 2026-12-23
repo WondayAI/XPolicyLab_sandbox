@@ -12,7 +12,7 @@ with adjusted XPolicyLab submodule configuration.
 
 - **2026-10-20**: Add RoboDojo SFT support.
 
-Shared conventions — argument meanings, checkpoint naming, split-machine deployment, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
+Shared conventions — argument meanings, checkpoint naming, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
 
 ## Installation
 
@@ -46,22 +46,14 @@ Data preparation and training are included in this adapter. See the
 
 ## Evaluation
 
-Choose a free GPU and port. Connect RoboDojo's environment client to that host
-and port using policy `Awomo05`, robot `arx_x5`, and action type `joint`.
-Use this adapter's `deploy.py` to preserve the 25 Hz observation history and
-keep RoboDojo's simulator single-GPU mask.
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `NUM_ENVS` to select the number of parallel slots.
 
-For same-machine evaluation, use the standard entry point:
+Set `input_color_order: bgr` in `deploy.yml` for the released checkpoint. RoboSandbox delivers RGB and the upstream mosaic builder applies the configured order.
 
 ```bash
-# Arguments: benchmark task checkpoint robot action seed policy-GPU sim-GPU policy-env sim-env
-bash policy/Awomo05/eval.sh RoboDojo press_by_number policy/Awomo05/weights arx_x5 joint 0 0 1 awomo05 RoboDojo
-
-# Debug the server/client interface with plain and encoded image inputs.
-EVAL_ENV_TYPE=debug bash policy/Awomo05/eval.sh RoboDojo press_by_number policy/Awomo05/weights arx_x5 joint 0 0 1 awomo05 RoboDojo
-DEBUG_OBS_ENCODED=1 EVAL_ENV_TYPE=debug bash policy/Awomo05/eval.sh RoboDojo press_by_number policy/Awomo05/weights arx_x5 joint 0 0 1 awomo05 RoboDojo
+cd XPolicyLab/policy/Awomo05
+bash eval.sh RoboDojo press_by_number "$PWD/weights" arx_x5 0 0 1 awomo05 RoboDojo
 ```
-
 
 ## Configuration
 
@@ -74,10 +66,8 @@ Check these `deploy.yml` settings before evaluation:
 | `input_color_order` | Set **`bgr`** explicitly for this checkpoint. |
 | `action_type` | `joint`, with absolute joint targets. |
 | `replan_steps` | `8` actions per inference. |
-| `eval_batch` | `true` for batched inference. |
 | `dataset_stats_path` | Defaults to `weights_dir/dataset_stats.json`. |
 | `local_dir` | Local checkpoint staging directory; default `/tmp/Awomo05`. |
 
-The standard server script uses the downloaded assets and BGR input automatically.
 Override asset paths with `AWOMO05_QWEN_VL` / `AWOMO05_FLUX2_VAE` if needed.
 Defaults: 16-step chunks, replan 8, 10 denoising steps, batched encoding and serial DiT.

@@ -1,3 +1,4 @@
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action
 import torch
 import yaml
 import cv2
@@ -13,19 +14,16 @@ sys.path.append(parent_dir)
 from diffusion_policy.workspace.robotworkspace import RobotWorkspace
 from diffusion_policy.env_runner.dp_runner import DPRunner
 from XPolicyLab.policy_template import ModelPolicy
-from XPolicyLab.utils.process_data import pack_robot_state, unpack_robot_state, get_robot_action_dim_info, get_action_dim
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 
 class Model(ModelPolicy):
+    max_num_envs = 100
 
     def __init__(self, model_cfg):
         load_config_path = os.path.join(parent_dir, f'diffusion_policy/config/robot_dp.yaml')
         with open(load_config_path, "r", encoding="utf-8") as f:
             model_training_config = yaml.safe_load(f)
-        
-        model_training_config['action_dim'] = get_action_dim(model_cfg['env_cfg_type'], model_cfg['action_type'])
-        model_training_config['bench_name'] = model_cfg['bench_name']
-        model_training_config['task'] = model_cfg['task_name']
+
         n_obs_steps = model_training_config['n_obs_steps']
         n_action_steps = model_training_config['n_action_steps']
         self.action_type = model_cfg['action_type']
@@ -33,7 +31,7 @@ class Model(ModelPolicy):
         self.runner = DPRunner(n_obs_steps=n_obs_steps, n_action_steps=n_action_steps)
         self.model = self.get_model(model_cfg=model_cfg)
 
-        self.robot_action_dim_info = get_robot_action_dim_info(model_cfg['env_cfg_type'])
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self._latest_env_idx_list = None
 
     def get_model(self, model_cfg):
@@ -61,7 +59,7 @@ class Model(ModelPolicy):
         device = torch.device("cuda:0")
         policy.to(device)
         policy.eval()
-        
+
         return policy
 
     def _resolve_checkpoint_file(self, ckpt_dir, checkpoint_num):
@@ -90,36 +88,25 @@ class Model(ModelPolicy):
 
         return max(candidates, key=lambda item: item[0])[1]
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
-        env_idx_list = [obs["env_idx"] for obs in obs_list]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
         obs_list = [encode_obs(obs, self.action_type, self.robot_action_dim_info) for obs in obs_list]
-        self.runner.update_obs(obs_list, env_idx_list)
-        self._latest_env_idx_list = env_idx_list
+        self.runner.update_obs(obs_list, env_ids)
+        self._latest_env_idx_list = env_ids
 
-    def get_action(self):
-        if not self._latest_env_idx_list:
+    def get_action(self, env_ids=None):
+        if env_ids is None:
+            env_ids = self._latest_env_idx_list
+        if not env_ids:
             raise RuntimeError("get_action() called before update_obs().")
 
-        action_list = self.get_action_batch(env_idx_list=[self._latest_env_idx_list[0]])
-            
-        return action_list[0]
-
-    def get_action_batch(self, env_idx_list=None):
-        if env_idx_list is None:
-            env_idx_list = self._latest_env_idx_list
-        if not env_idx_list:
-            raise RuntimeError("get_action_batch() called before update_obs_batch().")
-
-        actions = self.runner.get_action(self.model, env_idx_list)
+        actions = self.runner.get_action(self.model, env_ids)
         action_dict_list = []
 
-        for i in range(len(env_idx_list)):
-            current_env_action_list = unpack_robot_state(actions[i], self.action_type, self.robot_action_dim_info, source_type='obs')
+        for i in range(len(env_ids)):
+            current_env_action_list = unpack_action(actions[i], self.action_type, self.robot_action_dim_info)
             action_dict_list.append(current_env_action_list)
-            
+
         return action_dict_list
 
     def reset(self):
@@ -137,6 +124,6 @@ def encode_obs(observation, action_type, robot_action_dim_info):
         head_cam=head_img,
         left_cam=left_cam,
         right_cam=right_cam,
-        agent_pos=pack_robot_state(observation, action_type, robot_action_dim_info, source_type='obs'),
+        agent_pos=pack_observation(observation, action_type, robot_action_dim_info),
     )
     return obs

@@ -62,15 +62,17 @@ The wrapper writes `checkpoints/RoboDojo-full35_full_k4_b256_s0_60k-arx_x5-joint
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. Set `NUM_ENVS` to select the number of parallel slots.
+
 ```bash
 cd <workspace>/RoboDojo/XPolicyLab/policy/KinRT
 bash download_checkpoint.sh
 export KINRT_OPENPI_ROOT=<workspace>/KinRT_RoboDojo/policy/pi05
 export KINRT_CHECKPOINT_PATH="$PWD/checkpoints/KinRT-RoboDojo-Full35-60k/checkpoints/60000"
 
-EVAL_ENV_TYPE=debug bash eval.sh RoboDojo stack_bowls full35_full_k4_b256_s0_60k arx_x5 joint 0 \
+EVAL_ENV_TYPE=debug bash eval.sh RoboDojo stack_bowls full35_full_k4_b256_s0_60k arx_x5 0 \
   0 0 "$KINRT_OPENPI_ROOT" <robodojo_conda_env>
-DEBUG_OBS_ENCODED=1 EVAL_ENV_TYPE=debug bash eval.sh RoboDojo stack_bowls full35_full_k4_b256_s0_60k arx_x5 joint 0 \
+DEBUG_OBS_ENCODED=1 EVAL_ENV_TYPE=debug bash eval.sh RoboDojo stack_bowls full35_full_k4_b256_s0_60k arx_x5 0 \
   0 0 "$KINRT_OPENPI_ROOT" <robodojo_conda_env>
 ```
 

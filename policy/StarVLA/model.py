@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action, vla_checkpoint
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -8,11 +10,6 @@ import cv2
 import numpy as np
 
 from XPolicyLab.policy_template import ModelPolicy
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 from .runtime_config import (
     parse_bool,
     resolve_checkpoint_framework,
@@ -73,6 +70,8 @@ def _extract_camera(observation: dict[str, Any], camera_names: list[str]) -> np.
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         self.action_type = self.model_cfg.get("action_type", "joint")
@@ -82,7 +81,7 @@ class Model(ModelPolicy):
         self.env_cfg_type = self.model_cfg.get("env_cfg_type")
         if self.env_cfg_type is None:
             raise ValueError("starVLA requires env_cfg_type.")
-        self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.action_dim = sum(self.robot_action_dim_info["arm_dim"]) + sum(
             self.robot_action_dim_info["ee_dim"]
         )
@@ -94,13 +93,12 @@ class Model(ModelPolicy):
         if str(starvla_root) not in sys.path:
             sys.path.insert(0, str(starvla_root))
 
-        from deployment.model_server.tools.websocket_policy_client import WebsocketClientPolicy
+        from deployment.model_server.policy_wrapper import PolicyServerWrapper
 
-        self.client = WebsocketClientPolicy(
-            self.model_cfg.get("starvla_server_host", "127.0.0.1"),
-            int(self.model_cfg.get("starvla_server_port", 5694)),
-        )
-        server_meta = self.client.get_server_metadata()
+        checkpoint = vla_checkpoint(model_cfg, __file__)
+        self.model_cfg["checkpoint_path"] = str(checkpoint)
+        self.model = PolicyServerWrapper(ckpt_path=str(checkpoint), device="cuda", use_bf16=True)
+        server_meta = self.model.metadata
         self.action_chunk_size = int(server_meta["action_chunk_size"])
         execute_horizon = self.model_cfg.get("execute_horizon", self.action_chunk_size)
         if execute_horizon in (None, "", "null", "None"):
@@ -129,7 +127,7 @@ class Model(ModelPolicy):
             expected_framework = resolve_checkpoint_framework(
                 self.model_cfg.get("checkpoint_path")
             )
-            expected_pi_v3_forward = self.model_cfg.get("required_pi_v3_forward")
+            expected_pi_v3_forward = os.getenv("STARVLA_REQUIRED_PI_V3_FORWARD") or self.model_cfg.get("required_pi_v3_forward")
             if expected_pi_v3_forward in (None, "", "auto", "none", "null", "None"):
                 expected_pi_v3_forward = None
             else:
@@ -149,7 +147,7 @@ class Model(ModelPolicy):
         self._latest_env_idx_list = [0]
 
         print(
-            f"[starVLA] connected to StarVLA server, action_dim={self.action_dim}, "
+            f"[starVLA] loaded StarVLA, action_dim={self.action_dim}, "
             f"chunk={self.action_chunk_size}, execute_horizon={self.execute_horizon}, "
             f"include_state={self.include_state}, action_order=xpolicy, metadata={server_meta}"
         )
@@ -176,11 +174,10 @@ class Model(ModelPolicy):
             "image": images,
         }
         if self.include_state:
-            state = pack_robot_state(
+            state = pack_observation(
                 observation,
                 self.action_type,
                 self.robot_action_dim_info,
-                source_type="obs",
             ).astype(np.float32)
             if state.ndim == 1:
                 state = state[None, :]
@@ -192,13 +189,10 @@ class Model(ModelPolicy):
 
         return converted_obs
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
         self._latest_env_idx_list = []
-        for obs in obs_list:
-            env_idx = int(obs.get("env_idx", 0))
+        for env_idx, obs in zip(env_ids, obs_list, strict=True):
             self._latest_env_idx_list.append(env_idx)
             self.obs_by_env[env_idx] = self._convert_obs(obs)
 
@@ -214,10 +208,7 @@ class Model(ModelPolicy):
         }
         if self.unnorm_key is not None:
             vla_input["unnorm_key"] = self.unnorm_key
-        response = self.client.predict_action(vla_input)
-        if not response.get("ok", False):
-            raise RuntimeError(f"StarVLA inference failed: {response.get('error', response)}")
-        return np.asarray(response["data"]["actions"][0], dtype=np.float32)
+        return np.asarray(self.model.predict_action(**vla_input)["actions"][0], dtype=np.float32)
 
     def _next_action_vector(self, env_idx: int) -> np.ndarray:
         step = self.step_by_env.get(env_idx, 0)
@@ -233,21 +224,17 @@ class Model(ModelPolicy):
             raise ValueError(f"Expected action dim {self.action_dim}, got {action.shape[-1]}.")
         return action
 
-    def get_action(self):
-        return self.get_action_batch(env_idx_list=[self._latest_env_idx_list[0]])[0]
-
-    def get_action_batch(self, env_idx_list=None):
-        env_idx_list = env_idx_list or self._latest_env_idx_list
+    def get_action(self, env_ids=None):
+        env_ids = self._latest_env_idx_list if env_ids is None else env_ids
         return [
             [
-                unpack_robot_state(
+                unpack_action(
                     self._next_action_vector(int(env_idx)),
                     self.action_type,
                     self.robot_action_dim_info,
-                    source_type="obs",
                 )
             ]
-            for env_idx in env_idx_list
+            for env_idx in env_ids
         ]
 
     def reset(self):

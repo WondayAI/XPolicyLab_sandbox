@@ -71,37 +71,12 @@ Checkpoints land under `checkpoints/RoboTwin-clean50-arx_x5-joint-0/step_<N>/` (
 
 ## Evaluation
 
-Use the current [RoboTwin](https://github.com/RoboTwin-Platform/RoboTwin) workspace with `scripts/eval_policy_xpolicylab.py` and `env_cfg/`, and put this checkout at `RoboTwin/XPolicyLab`. The upstream Evo-1 plugin for RoboTwin `stable_2.0` uses a different interface; copying this adapter into that old `policy/` directory is insufficient. Install RoboTwin's simulator, CuRobo and assets in its separate environment following its own documentation.
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. This adapter requires `NUM_ENVS=1`.
 
 ```bash
-cd RoboTwin/XPolicyLab/policy/Evo_1
-conda activate evo1-xpl
-bash download_checkpoint.sh
-
-# The clean-trained checkpoint can be evaluated on either scene setting.
-EVO1_EVAL_TASK_CONFIG=demo_clean bash eval.sh \
-  RoboTwin adjust_bottle Evo1_RoboTwin2_clean arx_x5 joint 0 0 0 evo1-xpl RoboTwin
-
-EVO1_EVAL_TASK_CONFIG=demo_randomized bash eval.sh \
-  RoboTwin adjust_bottle Evo1_RoboTwin2_clean arx_x5 joint 0 0 0 evo1-xpl RoboTwin
-```
-
-The downloader uses [MINT-SJTU/Evo1_RoboTwin2_clean](https://huggingface.co/MINT-SJTU/Evo1_RoboTwin2_clean). Optionally pass a destination, HF revision and repository: `bash download_checkpoint.sh /absolute/path/to/checkpoint <revision> <repo_id>`. The repository defaults to the clean checkpoint above. Each checkpoint directory needs `config.json`, `norm_stats.json`, and its weight file. You can pass that absolute directory as `ckpt_name`, or use `checkpoint_path` in `deploy.yml` (shared resolver precedence applies).
-
-For the RoboTwin550 checkpoint, download [MINT-SJTU/Evo1_RoboTwin2_datascale](https://huggingface.co/MINT-SJTU/Evo1_RoboTwin2_datascale) at the verified revision:
-
-```bash
-bash download_checkpoint.sh checkpoints/Evo1_RoboTwin2_datascale \
-  f2bca91d0f230cd300b447d0d332154c592334ce MINT-SJTU/Evo1_RoboTwin2_datascale
-```
-
-Set `dataset_key_suffix: _clean` in `deploy.yml` for `demo_clean`, or `_rand` for `demo_randomized`, and pass `Evo1_RoboTwin2_datascale` as `ckpt_name`. Restore the empty suffix when using RoboTwin50. If Hugging Face is unreachable, `HF_ENDPOINT=https://hf-mirror.com` selects the mirror used for this verification.
-
-`EVO1_EVAL_TEST_NUM=1` limits simulator smoke checks; omit it for the benchmark's default episode count. For the required wiring checks with real weights, run both modes:
-
-```bash
-EVAL_ENV_TYPE=debug bash eval.sh RoboTwin adjust_bottle Evo1_RoboTwin2_clean arx_x5 joint 0 0 0 evo1-xpl RoboTwin
-EVAL_ENV_TYPE=debug DEBUG_OBS_ENCODED=1 bash eval.sh RoboTwin adjust_bottle Evo1_RoboTwin2_clean arx_x5 joint 0 0 0 evo1-xpl RoboTwin
+cd XPolicyLab/policy/Evo_1
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
+  <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
 ```
 
 ## Configuration

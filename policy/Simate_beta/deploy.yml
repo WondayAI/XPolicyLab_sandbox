@@ -1,15 +1,7 @@
 policy_name: Simate_beta
-protocol: ws
-host: localhost
-port: null
-bench_name: null
-task_name: null
 ckpt_name: null
-env_cfg_type: null
-seed: null
 action_type: joint
-gpu_id: null
-eval_batch: true
+checkpoint_seed: 0
 
 device: cuda:0
 exec_chunk_size: 10
@@ -22,3 +14,4 @@ history_grid_size: 4
 history_compressor_hidden_dim: 512
 max_token_len: 200
 num_inference_steps: 10
+inference_seed: 0

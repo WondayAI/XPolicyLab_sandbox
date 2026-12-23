@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action, policy_checkpoint
 import os
 import sys
 import json
@@ -11,11 +12,6 @@ import yaml
 from PIL import Image
 
 from XPolicyLab.policy_template import ModelPolicy
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 
 _CUR_DIR = Path(__file__).resolve().parent
 _HRDT_ROOT = _CUR_DIR / "H_RDT"
@@ -95,6 +91,8 @@ def _extract_image(observation, camera_names):
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         self.policy_name = self.model_cfg.get("policy_name", "H_RDT")
@@ -106,7 +104,7 @@ class Model(ModelPolicy):
         self.env_cfg_type = self.model_cfg.get("env_cfg_type") or self.model_cfg.get("env_cfg")
         if self.env_cfg_type is None:
             raise ValueError("H_RDT requires env_cfg_type so action dimensions can be resolved.")
-        self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.action_dim = sum(self.robot_action_dim_info["arm_dim"]) + sum(
             self.robot_action_dim_info["ee_dim"]
         )
@@ -114,18 +112,23 @@ class Model(ModelPolicy):
         self.device = self._get_device(self.model_cfg.get("device", "cuda"))
         self.dtype = torch.bfloat16 if self.model_cfg.get("dtype", "bfloat16") == "bfloat16" else torch.float32
 
-        self.config_path = _resolve_path(
-            self.model_cfg.get("config_path"),
-            _CUR_DIR,
-            _HRDT_ROOT,
-        ) or str(_HRDT_ROOT / "configs" / "hrdt_finetune.yaml")
+        checkpoint = policy_checkpoint(model_cfg, __file__)
+        if checkpoint.name.startswith("checkpoint-"):
+            run = checkpoint.parent
+        else:
+            run = checkpoint
+            matches = list(run.glob("checkpoint-*"))
+            if len(matches) != 1:
+                raise ValueError(f"Expected one checkpoint-* in {run}, found {matches}. Specify checkpoint_path.")
+            checkpoint, = matches
+        self.checkpoint_path = str(checkpoint)
+        self.config_path = str(self.model_cfg.get("config_path") or run / "hrdt_finetune_xpolicy.yaml")
         self.config = _load_yaml(self.config_path)
         self._override_action_dims()
         self.action_q01, self.action_q99 = self._load_action_stats()
         self.action_scale = self.action_q99 - self.action_q01
         self.action_scale = np.where(self.action_scale < 1e-6, 1.0, self.action_scale)
 
-        self.checkpoint_path = self._resolve_checkpoint_path()
         self.lang_tokens, self.lang_attn_mask = self._load_language_embedding()
         self.vision_encoder = self._build_vision_encoder()
         self.image_transform = self.vision_encoder.get_image_transform()
@@ -178,25 +181,6 @@ class Model(ModelPolicy):
     def _denormalize_action(self, action):
         clipped = np.clip(action, -1.0, 1.0)
         return ((clipped + 1.0) * 0.5 * self.action_scale + self.action_q01).astype(np.float32)
-
-    def _resolve_checkpoint_path(self):
-        checkpoint_value = (
-            self.model_cfg.get("checkpoint_path")
-            or self.model_cfg.get("ckpt_path")
-            or self.model_cfg.get("model_path")
-            or self.model_cfg.get("ckpt_name")
-        )
-        checkpoint_path = _resolve_path(
-            checkpoint_value,
-            _CUR_DIR,
-            _CUR_DIR / "checkpoints",
-            _HRDT_ROOT,
-        )
-        if checkpoint_path is None:
-            raise ValueError("H_RDT requires checkpoint_path, ckpt_path, model_path, or ckpt_name.")
-        if not Path(checkpoint_path).exists():
-            raise FileNotFoundError(f"H_RDT checkpoint path does not exist: {checkpoint_path}")
-        return checkpoint_path
 
     def _load_language_embedding(self):
         embedding_path = _resolve_path(
@@ -295,22 +279,18 @@ class Model(ModelPolicy):
             "left_cam": left_cam,
             "right_cam": right_cam,
             "agent_pos": self._normalize_action(
-                pack_robot_state(
+                pack_observation(
                     observation,
                     self.action_type,
                     self.robot_action_dim_info,
-                    source_type="obs",
                 ).astype(np.float32)
             ),
         }
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
         self._latest_env_idx_list = []
-        for obs in obs_list:
-            env_idx = obs.get("env_idx", 0)
+        for env_idx, obs in zip(env_ids, obs_list, strict=True):
             self._latest_env_idx_list.append(env_idx)
             encoded_obs = self._encode_obs(obs)
             obs_cache = self.obs_cache_by_env.setdefault(env_idx, [])
@@ -360,19 +340,15 @@ class Model(ModelPolicy):
         )
         return self._denormalize_action(action_pred.float().cpu().numpy()[0])
 
-    def get_action(self, **kwargs):
-        return self.get_action_batch(env_idx_list=[self._latest_env_idx_list[0]], **kwargs)[0]
-
-    def get_action_batch(self, env_idx_list=None, **kwargs):
-        env_idx_list = env_idx_list or self._latest_env_idx_list
+    def get_action(self, env_ids=None):
+        env_ids = self._latest_env_idx_list if env_ids is None else env_ids
         return [
-            unpack_robot_state(
+            unpack_action(
                 self._infer(env_idx),
                 self.action_type,
                 self.robot_action_dim_info,
-                source_type="obs",
             )
-            for env_idx in env_idx_list
+            for env_idx in env_ids
         ]
 
     def reset(self):

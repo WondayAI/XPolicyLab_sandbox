@@ -1,3 +1,4 @@
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action, policy_checkpoint, latest_numbered
 import json
 import os
 import time
@@ -37,7 +38,6 @@ from .lingbot_vla.lingbotvla.data.vla_data.transform import Normalizer, prepare_
 from .lingbot_vla.lingbotvla.models import build_processor
 
 from XPolicyLab.policy_template import ModelPolicy
-from XPolicyLab.utils.process_data import get_robot_action_dim_info, pack_robot_state, unpack_robot_state
 
 def set_seed_everywhere(seed: int):
     """Sets the random seed for Python, NumPy, and PyTorch functions."""
@@ -112,7 +112,7 @@ def resize_with_pad(img, width, height, pad_value=-1):
     # assume no-op when width height fits already
     if img.ndim != 4:
         raise ValueError(f"(b,c,h,w) expected, but {img.shape}")
-    
+
     # channel last to channel first if necessary
     if img.shape[1] not in (1, 3) and img.shape[-1] in (1, 3):
         img = img.permute(0, 3, 1, 2)
@@ -150,7 +150,7 @@ class PolicyPreprocessMixin:
         if len(observation['images'].shape) == 4:
             observation['images'] = observation['images'].unsqueeze(0)
             observation['img_masks'] = observation['img_masks'].unsqueeze(0)
-        
+
         if 'expert_imgs' in observation:
             actions = self.model.sample_actions(
                 observation['images'].to(dtype=dtype, device=device), 
@@ -254,14 +254,14 @@ def extract_prompt(observation, default_prompt):
 def encode_obs(observation, action_type, robot_action_dim_info, default_prompt):    
     if robot_action_dim_info is None:
         raise ValueError("env_cfg is required when encoding raw environment observations.")
-    
+
     images = {
         "cam_high": extract_image(observation, ["cam_high", "cam_head", "head_camera", "top_camera"]),
         "cam_left_wrist": extract_image(observation, ["cam_left_wrist", "left_camera", "left_wrist", "wrist_left"]),
         "cam_right_wrist": extract_image(observation, ["cam_right_wrist", "right_camera", "right_wrist", "wrist_right"]),
     }
 
-    state = pack_robot_state(observation, action_type, robot_action_dim_info, source_type="obs").astype(np.float32)
+    state = pack_observation(observation, action_type, robot_action_dim_info).astype(np.float32)
     prompt = extract_prompt(observation, default_prompt)
 
     return {
@@ -276,19 +276,19 @@ class Model(ModelPolicy):
     '''
     policy wrapper to support action ensemble or chunk execution
     '''
+    max_num_envs = None
+
     def __init__(
         self,
         model_cfg,
     ) -> None:
         self.adaptive_ensemble_alpha = model_cfg.get("adaptive_ensemble_alpha", 0.1)
-        checkpoint_path = model_cfg.get("checkpoint_path")
-        
+        checkpoint_path = latest_numbered(policy_checkpoint(model_cfg, __file__), "checkpoints/global_step_*/hf_ckpt")
+
         self.task_name = model_cfg["task_name"]
         self.action_type = model_cfg["action_type"]
         self.default_prompt = model_cfg.get("prompt", self.task_name)
-        self.robot_action_dim_info = (
-            get_robot_action_dim_info(model_cfg["env_cfg"]) if model_cfg.get("env_cfg") is not None else None
-        )
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.observation_window: dict[str, Any] | None = None
         self._latest_env_idx_list: list[int] = [0]
 
@@ -298,24 +298,24 @@ class Model(ModelPolicy):
         if model_cfg.get("use_fp32", False):
             use_bf16 = False
             use_fp32=True
-        
+
         self.vla = self.get_model(checkpoint_path)
-        
+
         self.vla = self.vla.cuda().eval()
         if use_bf16:
             self.vla = self.vla.to(torch.bfloat16)
         elif use_fp32:
             self.vla.model.float()
-        
+
         self.use_bf16 = use_bf16
         self.use_fp32 = use_fp32
 
     def get_model(self, checkpoint_path) -> LingbotVlaPolicy:
         # load model
-    
+
         print(f"loading model from: {checkpoint_path}")
         config = PreTrainedConfig.from_pretrained(checkpoint_path)
-        
+
         # load training config
         training_config_path = Path(checkpoint_path).parent.parent.parent/'lingbotvla_cli.yaml'
         with open(training_config_path, 'r') as f:
@@ -333,7 +333,7 @@ class Model(ModelPolicy):
         # and 'fa2'/'xformer' raise NotImplementedError. 'flex' (flex_attention_forward) is
         # the fast path; 'eager' is the slow fallback. Do NOT use the HF 'flash_attention_2' alias here.
         config.attention_implementation = 'flex'
-        
+
         # set base model according to training config
         training_base_model = training_config['model']['tokenizer_path']
         if 'paligemma' in training_base_model:
@@ -344,10 +344,10 @@ class Model(ModelPolicy):
         else:
             raise ValueError(f"Unsupported base model of {checkpoint_path}")
         base_model_path = BASE_MODEL_PATH[model_name]
-        
+
         config.tokenizer_path = base_model_path
         self.model_name = model_name
-        
+
         qwen_config = AutoConfig.from_pretrained(base_model_path)
         config = merge_qwen_config(config, qwen_config)
 
@@ -358,7 +358,7 @@ class Model(ModelPolicy):
         self.language_tokenizer = self.processor.tokenizer
         self.image_processor = self.processor.image_processor
         data_config = SimpleNamespace(**training_config['data'])
-        
+
         print('Initializing model ... ')
 
         if 'paligemma' in training_base_model:
@@ -367,7 +367,7 @@ class Model(ModelPolicy):
             policy = LingBotVlaInferencePolicy(config, tokenizer_path=base_model_path)
 
         load_model_weights(policy, checkpoint_path, strict=True)
-        
+
         policy.feature_transform = None
         self.data_config = data_config
         self.config = config
@@ -430,12 +430,12 @@ class Model(ModelPolicy):
         if 'reset' in observation and observation['reset']:
             self.reset(checkpoint_path=observation['checkpoint_path'] if 'checkpoint_path' in observation else None)
             return dict(action = None)
-        
+
         self.resize_image(observation)
         for k, v in observation.items():
             if isinstance(v, np.ndarray):
                 observation[k] = torch.from_numpy(v)
-            
+
         joint_max_dim = getattr(self, 'joint_max_dim')
         action_dim = getattr(self, 'action_dim')
         chunk_size = getattr(self, 'chunk_size')
@@ -478,48 +478,35 @@ class Model(ModelPolicy):
 
         return dict(action=action)
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
-        self._latest_env_idx_list = [obs.get("env_idx", index) for index, obs in enumerate(obs_list)]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        self._latest_env_idx_list = env_ids
         encoded_obs_list = [
             encode_obs(obs, self.action_type, self.robot_action_dim_info, self.default_prompt) for obs in obs_list
         ]
         self.observation_window = encoded_obs_list
-    
-    def get_action(self, **kwargs):
-        action_list = self.get_action_batch(env_idx_list=[self._latest_env_idx_list[0]], **kwargs)
 
-        return action_list[0]
-    
-    def get_action_batch(self, env_idx_list=None, **kwargs):
+    def get_action(self, env_ids=None):
         if self.observation_window is None:
-            raise AssertionError("update_obs or update_obs_batch first!")
+            raise AssertionError("update_obs first!")
 
-        if env_idx_list is None and "obs" in kwargs:
-            env_idx_list = kwargs["obs"]
-        env_idx_list = env_idx_list or self._latest_env_idx_list
+        env_ids = self._latest_env_idx_list if env_ids is None else env_ids
 
         action_list = []
 
-        for batch_index, _ in enumerate(env_idx_list):
+        for env_id in env_ids:
+            batch_index = self._latest_env_idx_list.index(env_id)
             action_chunk = self.infer(self.observation_window[batch_index])["action"]
-            
-            if self.robot_action_dim_info is None:
-                action_list.append(action_chunk)
-            else:
-                action_list.append(
-                    unpack_robot_state(
-                        action_chunk,
-                        self.action_type,
-                        self.robot_action_dim_info,
-                        source_type="obs",
-                    )
-                )
-        
-        return action_list
 
+            action_list.append(
+                unpack_action(
+                    action_chunk,
+                    self.action_type,
+                    self.robot_action_dim_info,
+                )
+            )
+
+        return action_list
 
     def reset(self, checkpoint_path = None) -> None:
 
@@ -547,5 +534,5 @@ class Model(ModelPolicy):
                 with safe_open(file_path, framework="pt", device="cpu") as f:
                     for key in f.keys():
                         merged_weights[key] = f.get_tensor(key)
-                
+
             self.vla.load_state_dict(merged_weights, strict=True)

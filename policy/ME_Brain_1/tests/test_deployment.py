@@ -1,81 +1,68 @@
 """Exercise per-step history and asynchronous termination without GPUs."""
 
+from types import SimpleNamespace
+
 import numpy as np
 
-from XPolicyLab.policy.ME_Brain_1 import deploy
+from XPolicyLab.policy.ME_Brain_1 import Policy, deploy
+from XPolicyLab.policy.ME_Brain_1._source import configure_source
+from XPolicyLab.utils.policy_io import unpack_action
 
 
 class Environment:
+    bench_name = "RoboDojo"
+    action_spec = {part: {"joint_state": {"shape": [size]}} for part, size in (("arm", 1), ("ee", 1))}
+
     def __init__(self, limits):
-        self.steps = {key: 0 for key in limits}
+        self.step_counts = [0] * (max(limits) + 1)
         self.limits = limits
 
-    def get_running_env_idx_list(self):
-        return [key for key, step in self.steps.items() if step < self.limits[key]]
+    def case_metadata(self):
+        return {}
 
-    def is_episode_end(self):
-        return not self.get_running_env_idx_list()
+    @property
+    def active_env_ids(self):
+        return [i for i, limit in self.limits.items() if self.step_counts[i] < limit]
 
-    def get_obs_batch(self, ids):
-        return [self.observation(key) for key in ids]
+    @property
+    def is_done(self):
+        return not self.active_env_ids
 
-    def observation(self, key):
-        return {"env_idx": key, "step": self.steps[key]}
+    def get_obs(self, env_ids):
+        observations = []
+        for i in env_ids:
+            image = np.full((24, 24, 3), self.step_counts[i], np.uint8)
+            observations.append(dict(
+                instruction=str(i), state=unpack_action([i, 0], "joint", {"arm_dim": [1], "ee_dim": [1]}),
+                vision={name: {"color": image} for name in ("cam_head", "cam_left_wrist", "cam_right_wrist")},
+            ))
+        return dict(observations=observations, step_counts=[self.step_counts[i] for i in env_ids],
+                    dones=[False] * len(env_ids))
 
-    def take_action_batch(self, actions, ids):
-        assert len(actions) == len(ids)
-        for key in ids:
-            assert self.steps[key] < self.limits[key]
-            self.steps[key] += 1
-
-    def get_obs(self):
-        return self.observation(0)
-
-    def take_action(self, action):
-        self.take_action_batch([action], [0])
-
-
-class Client:
-    def __init__(self):
-        self.requests = []
-
-    def call(self, func_name, obs=None):
-        if func_name.startswith("update_obs"):
-            self.observations = obs if isinstance(obs, list) else [obs]
-        if func_name.startswith("get_action"):
-            self.requests.append([dict(item) for item in self.observations])
-            chunks = [np.zeros((16, 14)) for _ in self.observations]
-            return chunks if func_name.endswith("_batch") else chunks[0]
+    def take_action(self, actions, env_ids):
+        for i, action in zip(env_ids, actions, strict=True):
+            assert action["arm"]["joint_state"][0] == i
+            self.step_counts[i] += 1
+        return {"executed": [True] * len(self.step_counts)}
 
 
-class Tracker:
-    events = []
+def test_noncontiguous_ids_and_early_exit():
+    configure_source()
+    env = Environment({3: 5, 8: 33})
+    model = Policy.__new__(Policy)
+    model.action_type = "joint"
+    model.robot_action_dim_info = {"arm_dim": [1], "ee_dim": [1]}
+    model.task_name = "align_blocks"
+    model.replan_steps = 16
+    requests = []
 
-    def stamp_obs(self, obs, env_idx):
-        self.events.append((env_idx, obs["step"]))
-        obs["hist_t0"] = obs["step"]
+    def infer(observation):
+        requests.append((observation["prompt"], int(observation["hist_mask"].sum())))
+        return {"actions": np.tile(observation["state"], (16, 1))}
 
-    def stamp_obs_list(self, observations, ids):
-        for observation, env_id in zip(observations, ids):
-            self.stamp_obs(observation, env_id)
-
-
-def test_single_loop_samples_each_environment_step_once(monkeypatch):
-    monkeypatch.setattr(deploy, "LiveHeadHistoryTracker", Tracker)
-    Tracker.events = []
-    env, client = Environment({0: 33}), Client()
-    deploy.eval_one_episode(env, client)
-    assert Tracker.events == [(0, step) for step in range(33)]
-    assert [batch[0]["hist_t0"] for batch in client.requests] == [0, 16, 32]
-
-
-def test_batch_handles_noncontiguous_ids_and_early_exit(monkeypatch):
-    monkeypatch.setattr(deploy, "LiveHeadHistoryTracker", Tracker)
-    Tracker.events = []
-    env, client = Environment({3: 5, 8: 33}), Client()
-    deploy.eval_one_episode_batch(env, client)
-    for key, count in env.limits.items():
-        assert [step for env_id, step in Tracker.events if env_id == key] == list(
-            range(count)
-        )
-    assert [len(batch) for batch in client.requests] == [2, 1, 1]
+    model.policy = SimpleNamespace(infer=infer)
+    deploy.eval_one_episode(env, model)
+    assert requests == [("3", 0), ("8", 0), ("8", 0), ("8", 1)]
+    assert {i: buffer.next_step for i, buffer in model.history.items()} == env.limits
+    model.reset()
+    assert not model.history

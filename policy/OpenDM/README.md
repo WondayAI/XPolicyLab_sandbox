@@ -8,7 +8,7 @@ OpenDM fine-tunes the initial [Dexmal/DM05-MEM](https://huggingface.co/Dexmal/DM
 
 Retraining is not guaranteed to reproduce the released weights or their benchmark results. Download the released policy to evaluate that checkpoint. See [DATA.md](DATA.md) for the dataset format and selection rules.
 
-Shared conventions — argument meanings, checkpoint naming, split-machine deployment, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
+Shared conventions — argument meanings, checkpoint naming, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
 
 ## Installation
 
@@ -100,20 +100,18 @@ Rerun the **same command and run name** to resume the latest `checkpoint-N`, inc
 Checkpoints include model weights, configuration, processor/tokenizer files and `norm_stats.json`. Periodic checkpoints also retain the state needed to resume training. The final run directory can be evaluated directly, without merging or renaming files:
 
 ```bash
-bash eval.sh RoboDojo cover_blocks robodojo-mem arx_x5 joint 0 0 1 opendm robodojo
+bash eval.sh RoboDojo cover_blocks robodojo-mem arx_x5 0 0 1 opendm robodojo
 ```
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `NUM_ENVS` to select the number of parallel slots.
+
 ```bash
-bash eval.sh RoboDojo cover_blocks DM05-MEM-Robodojo-Sim arx_x5 joint 0 0 1 opendm robodojo
+bash eval.sh RoboDojo cover_blocks DM05-MEM-Robodojo-Sim arx_x5 0 0 1 opendm robodojo
 ```
 
-The 10 arguments follow XPolicyLab: `bench task checkpoint robot action_type seed policy_gpu env_gpu policy_env eval_env`. `ckpt_name` can also be a checkpoint path; `MODEL_PATH` explicitly selects one. The adapter loads a complete run export, or the newest periodic checkpoint if no run export is present. Use the matching processor and `norm_stats.json` together.
-
-Runtime defaults are in [deploy.yml](deploy.yml). Inference uses head, left-wrist and right-wrist RGB views, absolute joint actions, unclipped quantile normalization and FP32 action integration.
-
-`OPENDM_DEPLOY_CONFIG` selects an alternative YAML file; relative paths resolve from this policy directory. Environment variables `MODEL_PATH`, `NORM_STATS_PATH`, `OPENDM_ACTION_STEPS`, `OPENDM_DIFFUSION_STEPS` and `OPENDM_DIFFUSION_NOISE_SEED` override the corresponding model path, statistics path, execution length, denoising steps and noise seed. Keep the defaults when comparing published metrics.
+Pass the export directory or run name with its matching processor and `norm_stats.json`. Unequal predictions execute the shortest common prefix, then all remaining slots replan together.
 
 History is always enabled for this memory checkpoint. Model-specific keys in [deploy.yml](deploy.yml) are:
 

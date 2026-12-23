@@ -62,16 +62,16 @@ resume starts from the configured base weights and is not equivalent.
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. This adapter requires `NUM_ENVS=1`.
+
 ```bash
 cd XPolicyLab/policy/AHA_WAM
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
   <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
 
 # Example: evaluate a trained cotrain checkpoint on stack_bowls
-bash eval.sh RoboDojo stack_bowls RoboDojo-cotrain-arx_x5-joint-0 arx_x5 joint 0 0 0 <policy_conda_env> <eval_env_conda_env>
+bash eval.sh RoboDojo stack_bowls RoboDojo-cotrain-arx_x5-joint-0 arx_x5 0 0 0 <policy_conda_env> <eval_env_conda_env>
 ```
-
-`EVAL_ENV_TYPE=debug` runs the offline wiring check (no simulator); leave it unset or set `EVAL_ENV_TYPE=sim` for RoboDojo simulation. AHA-WAM batch evaluation is intentionally disabled because one model instance owns one mutable history state; use one policy-server process per environment. For split-machine deployment via `setup_eval_policy_server.sh` / `setup_eval_env_client.sh`, follow the [Deployment Flow](../../README.md#-deployment-flow).
 
 ## Configuration
 
@@ -91,7 +91,7 @@ Environment variables used by the adapter scripts:
 | `AHA_WAM_DATASET_STATS_PATH` | Optional explicit eval dataset stats file. |
 | `AHA_WAM_CKPT_SETTING` | Optional eval run directory override under `checkpoints/`. |
 | `AHA_WAM_ENV_CFG_ROOT` | Optional env config root; defaults to `<workspace>/env_cfg` (the parent of this checkout). |
-| `AHA_WAM_APPTAINER_IMAGE` | Optional Apptainer image for the policy server. |
+| `AHA_WAM_APPTAINER_IMAGE` | Optional Apptainer image for the policy process. |
 | `AHA_WAM_APPTAINER_BINDS` | Optional Apptainer bind arguments when using `AHA_WAM_APPTAINER_IMAGE`. |
 | `AHA_WAM_CHUNKS_PER_VIDEO_PREFILL` | Optional video prefill cadence; official RobotWin-style default is `2`. |
 | `AHA_WAM_ALLOW_DUMMY_POLICY` | Debug-only option to skip real checkpoint/stats loading. |

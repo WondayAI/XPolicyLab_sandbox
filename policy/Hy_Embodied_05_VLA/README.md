@@ -18,7 +18,7 @@ The policy-environment argument of the eval scripts is not a conda env: pass `uv
 
 ## Data Processing
 
-`process_data.sh` only computes the normalization statistics (`norm_stats.pkl`) that the policy server consumes at eval time. Hy-VLA does not use a bespoke XPolicyLab HDF5-to-LeRobot converter; use the upstream Hy-Embodied data pipeline for full data collection/conversion.
+`process_data.sh` only computes the normalization statistics (`norm_stats.pkl`) that the policy process consumes at eval time. Hy-VLA does not use a bespoke XPolicyLab HDF5-to-LeRobot converter; use the upstream Hy-Embodied data pipeline for full data collection/conversion.
 
 ```bash
 cd XPolicyLab/policy/Hy_Embodied_05_VLA
@@ -47,16 +47,18 @@ There is no `checkpoints/<bench_name>-<ckpt_name>-<env_cfg_type>-<action_type>-<
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. Set `NUM_ENVS` to select the number of parallel slots.
+
 ```bash
 cd XPolicyLab/policy/Hy_Embodied_05_VLA
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
   <policy_gpu_id> <env_gpu_id> <policy_uv_env> <eval_env_conda_env>
 
 # Example: evaluate the default Hy-VLA checkpoint on stack_bowls
-bash eval.sh RoboDojo stack_bowls hyvla_dojo_ckpt_v3 arx_x5 ee 0 0 0 uv <eval_env_conda_env>
+bash eval.sh RoboDojo stack_bowls hyvla_dojo_ckpt_v3 arx_x5 0 0 0 uv <eval_env_conda_env>
 ```
 
-`EVAL_ENV_TYPE=debug` runs the offline wiring check (no simulator); leave it unset or set `EVAL_ENV_TYPE=sim` for RoboDojo simulation. For split-machine deployment via `setup_eval_policy_server.sh` / `setup_eval_env_client.sh`, follow the [Deployment Flow](../../README.md#-deployment-flow).
+
 
 `ckpt_name` resolution checks an explicit path, `checkpoints/`, and `Hy-VLA-RoboDojo-v3/` before falling back to `deploy.yml` `ckpt_path`.
 

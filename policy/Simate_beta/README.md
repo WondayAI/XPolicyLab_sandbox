@@ -6,7 +6,7 @@ AE memory policy supporting native SiMate training and self-contained inference
 for `RoboDojo / arx_x5 / joint`. Training uses upstream revision
 `8ae595cda0eea1595afdb240749c7b595872f5c0`.
 
-Shared conventions — argument meanings, checkpoint naming, split-machine deployment, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
+Shared conventions — argument meanings, checkpoint naming, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
 
 ## Installation
 
@@ -100,23 +100,25 @@ the model symlink.
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `NUM_ENVS` to select the number of parallel slots.
+
 Download the evaluation weights and run:
 
 ```bash
 bash download_checkpoint.sh
 
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
   <policy_gpu_id> <env_gpu_id> <policy_env_or_uv_path> <eval_env_conda_env>
 
-EVAL_ENV_TYPE=debug bash eval.sh RoboDojo stack_bowls simate-beta-robodojo-eval arx_x5 joint 0 0 1 simate-beta-eval RoboDojo
-EVAL_ENV_TYPE=sim bash eval.sh RoboDojo stack_bowls simate-beta-robodojo-eval arx_x5 joint 0 0 1 simate-beta-eval RoboDojo
+EVAL_ENV_TYPE=debug bash eval.sh RoboDojo stack_bowls simate-beta-robodojo-eval arx_x5 0 0 1 simate-beta-eval RoboDojo
+EVAL_ENV_TYPE=sim bash eval.sh RoboDojo stack_bowls simate-beta-robodojo-eval arx_x5 0 0 1 simate-beta-eval RoboDojo
 ```
 
 To evaluate your own completed training run, replace `simate-beta-robodojo-eval`
 with its training label (for example, `mem20-ae`) or absolute run directory.
 
 Set `DEBUG_OBS_ENCODED=1` with debug mode to check encoded camera observations.
-The shared server decodes RGB images; the adapter preserves their channel order.
+`EnvManager` decodes RGB images and the adapter preserves their channel order.
 
 The deployment loop updates history every action step, including within a chunk.
 History is isolated per evaluation/environment and cleared between episodes.

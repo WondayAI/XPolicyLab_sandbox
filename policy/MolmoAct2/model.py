@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action
 import contextlib
 import re
 import sys
@@ -24,11 +25,6 @@ if str(_IMPORTABLE_ROOT) not in sys.path:
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import candidate_checkpoint_roots
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 
 _DEFAULT_REPO_ID = "hqfang/MolmoAct2-RoboDojo"
 _DEFAULT_REVISION = "68964756dbfe5b455e6b4e4aa571199aa17d087c"
@@ -257,6 +253,7 @@ def _resolve_dtype(name: str) -> torch.dtype:
 
 class Model(ModelPolicy):
     """XPolicyLab model contract backed by the checkpoint's public HF API."""
+    max_num_envs = None
 
     def __init__(self, model_cfg: dict[str, Any]) -> None:
         super().__init__()
@@ -268,7 +265,7 @@ class Model(ModelPolicy):
         env_cfg_type = _clean_text(self.model_cfg.get("env_cfg_type"))
         if env_cfg_type is None:
             raise ValueError("env_cfg_type is required")
-        self.robot_action_dim_info = get_robot_action_dim_info(env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.action_dim = sum(self.robot_action_dim_info["arm_dim"]) + sum(
             self.robot_action_dim_info["ee_dim"]
         )
@@ -289,7 +286,7 @@ class Model(ModelPolicy):
         self.num_steps = int(self.model_cfg.get("num_steps", 10))
         self.actions_per_chunk = int(self.model_cfg.get("actions_per_chunk", 25))
         self.enable_cuda_graph = bool(self.model_cfg.get("enable_cuda_graph", False))
-        self.seed = int(self.model_cfg.get("seed", 0))
+        self.seed = int(self.model_cfg.get("inference_seed", 0))
         self.device = torch.device(str(self.model_cfg.get("device") or "cuda"))
         if self.device.type == "cuda" and not torch.cuda.is_available():
             raise RuntimeError("MolmoAct2 was configured for CUDA, but CUDA is unavailable")
@@ -376,14 +373,9 @@ class Model(ModelPolicy):
             self.generators[env_idx] = generator
         return self.generators[env_idx]
 
-    def update_obs(self, obs: dict[str, Any]) -> None:
-        self.latest_observations = {0: obs}
-
-    def update_obs_batch(self, obs_list: list[dict[str, Any]]) -> None:
-        self.latest_observations = {
-            int(observation.get("env_idx", index)): observation
-            for index, observation in enumerate(obs_list)
-        }
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        self.latest_observations = dict(zip(env_ids, obs_list, strict=True))
 
     def _autocast_context(self) -> contextlib.AbstractContextManager[Any]:
         """Use the BF16 CUDA path documented by the checkpoint model card."""
@@ -399,11 +391,10 @@ class Model(ModelPolicy):
             _as_rgb_pil(_extract_image(observation, _CAMERA_CANDIDATES[camera]))
             for camera in ("cam_high", "cam_left_wrist", "cam_right_wrist")
         ]
-        state = pack_robot_state(
+        state = pack_observation(
             observation,
             self.action_type,
             self.robot_action_dim_info,
-            source_type="obs",
         ).astype(np.float32)
         if state.shape != (self.action_dim,):
             raise ValueError(f"Expected robot state shape {(self.action_dim,)}, got {state.shape}")
@@ -440,31 +431,19 @@ class Model(ModelPolicy):
         if not bool(np.isfinite(actions).all()):
             raise ValueError("MolmoAct2 returned non-finite actions")
 
-        unpacked = unpack_robot_state(
+        unpacked = unpack_action(
             actions,
             self.action_type,
             self.robot_action_dim_info,
-            source_type="obs",
         )
         if not isinstance(unpacked, list):
             raise TypeError("Expected a list of unpacked action dictionaries")
         return unpacked
 
-    def get_action(self, **kwargs: Any) -> list[Action]:
-        del kwargs
-        if 0 not in self.latest_observations:
-            raise RuntimeError("get_action called before update_obs")
-        return self._predict(self.latest_observations[0], env_idx=0)
-
-    def get_action_batch(
-        self,
-        env_idx_list: list[int] | None = None,
-        **kwargs: Any,
-    ) -> list[list[Action]]:
-        del kwargs
-        if env_idx_list is None:
-            env_idx_list = sorted(self.latest_observations)
-        normalized_indices = [int(env_idx) for env_idx in env_idx_list]
+    def get_action(self, env_ids=None):
+        if env_ids is None:
+            env_ids = sorted(self.latest_observations)
+        normalized_indices = [int(env_idx) for env_idx in env_ids]
         missing_indices = [
             env_idx for env_idx in normalized_indices if env_idx not in self.latest_observations
         ]

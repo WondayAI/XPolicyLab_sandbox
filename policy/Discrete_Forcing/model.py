@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, unpack_action
 import json
 import os
 import sys
@@ -11,7 +12,6 @@ import yaml
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import candidate_checkpoint_roots
-from XPolicyLab.utils.process_data import get_robot_action_dim_info, unpack_robot_state
 
 
 POLICY_DIR = Path(__file__).resolve().parent
@@ -30,11 +30,12 @@ def _load_policy(checkpoint, model_root):
 
 class Model(ModelPolicy):
     """Published RoboTwin policy with native XPolicyLab observations and actions."""
+    max_num_envs = None
 
     def __init__(self, model_cfg):
         if model_cfg.get("action_type", "joint") != "joint":
             raise ValueError("Discrete_Forcing supports absolute joint actions only.")
-        self.robot_info = get_robot_action_dim_info(model_cfg["env_cfg_type"])
+        self.robot_info = policy_dimensions(model_cfg)
         if list(self.robot_info["arm_dim"]) != [6, 6] or list(self.robot_info["ee_dim"]) != [1, 1]:
             raise ValueError("This release requires two 6-joint arms with one gripper joint each.")
         self.action_dim = sum(self.robot_info["arm_dim"]) + sum(self.robot_info["ee_dim"])
@@ -84,11 +85,9 @@ class Model(ModelPolicy):
         self.model = _load_policy(checkpoint, model_root)
         self.reset()
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
-        indices = [int(obs.get("env_idx", 0)) for obs in obs_list]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        indices = env_ids
         if len(indices) != len(set(indices)):
             raise ValueError("Batched observations require distinct env_idx values.")
         for index, obs in zip(indices, obs_list):
@@ -106,13 +105,8 @@ class Model(ModelPolicy):
             self.observations[index] = {"lang": instruction, "image": images}
         self.latest_indices = indices
 
-    def get_action(self):
-        if len(self.latest_indices) != 1:
-            raise ValueError("Call update_obs with one observation before get_action.")
-        return self.get_action_batch(self.latest_indices)[0]
-
-    def get_action_batch(self, env_idx_list=None):
-        indices = self.latest_indices if env_idx_list is None else list(env_idx_list)
+    def get_action(self, env_ids=None):
+        indices = self.latest_indices if env_ids is None else list(env_ids)
         if not indices:
             return []
         examples = [self.observations[int(index)] for index in indices]
@@ -134,7 +128,7 @@ class Model(ModelPolicy):
             actions[..., :arm_size], actions[..., both_arms:both_arms + 1],
             actions[..., arm_size:both_arms], actions[..., both_arms + 1:],
         ], axis=-1)
-        return [unpack_robot_state(chunk, "joint", self.robot_info) for chunk in actions]
+        return [unpack_action(chunk, "joint", self.robot_info) for chunk in actions]
 
     def reset(self):
         self.observations = {}

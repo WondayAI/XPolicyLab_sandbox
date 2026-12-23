@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action
 import os
 import sys
 from collections import deque
@@ -25,11 +26,6 @@ os.environ.setdefault("QWEN3_2B_PATH", str((_CHECKPOINTS_DIR / "shared" / "Qwen3
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 
 from lerobot.configs.policies import PreTrainedConfig
 from lerobot.datasets.utils import load_json
@@ -135,7 +131,7 @@ def encode_obs(observation, action_type, robot_action_dim_info, default_prompt):
             extract_image(observation, ["cam_right_wrist", "right_camera", "right_wrist", "wrist_right"])
         ),
     }
-    state = pack_robot_state(observation, action_type, robot_action_dim_info, source_type="obs").astype(np.float32)
+    state = pack_observation(observation, action_type, robot_action_dim_info).astype(np.float32)
     prompt = resolve_prompt(observation, default_prompt)
     return {"images": images, "state": state, "prompt": prompt}
 
@@ -214,6 +210,8 @@ def resolve_ckpt_dir(ckpt_path):
     return Path(snapshot_download(repo_id=str(ckpt_path)))
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         self.task_name = self.model_cfg.get("task_name", "default_task")
@@ -221,8 +219,7 @@ class Model(ModelPolicy):
         if self.action_type != "joint":
             raise ValueError("InternVLA-A1 in XPolicyLab currently supports only action_type='joint'.")
 
-        env_cfg = self.model_cfg.get("env_cfg") or self.model_cfg.get("env_cfg_type")
-        self.robot_action_dim_info = get_robot_action_dim_info(env_cfg) if env_cfg is not None else None
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.default_prompt = self.model_cfg.get("prompt", self.task_name)
 
         self.device = self._get_device(self.model_cfg.get("device", "cuda"))
@@ -322,11 +319,9 @@ class Model(ModelPolicy):
         past_idx = max(len(history) - self.image_history_interval - 1, 0)
         return torch.stack([history[past_idx], history[-1]], dim=0)
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
-        self._latest_env_idx_list = [obs.get("env_idx", index) for index, obs in enumerate(obs_list)]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        self._latest_env_idx_list = env_ids
         encoded_obs_list = [
             encode_obs(obs, self.action_type, self.robot_action_dim_info, self.default_prompt) for obs in obs_list
         ]
@@ -392,14 +387,10 @@ class Model(ModelPolicy):
 
         return action_pred.detach().cpu().float().numpy()
 
-    def get_action(self, **kwargs):
-        action_list = self.get_action_batch(env_idx_list=[self._latest_env_idx_list[0]], **kwargs)
-        return action_list[0]
-
-    def get_action_batch(self, env_idx_list=None, **kwargs):
-        env_idx_list = env_idx_list or self._latest_env_idx_list
+    def get_action(self, env_ids=None):
+        env_ids = self._latest_env_idx_list if env_ids is None else env_ids
         action_list = []
-        for env_idx in env_idx_list:
+        for env_idx in env_ids:
             raw_actions = self.infer(env_idx)
-            action_list.append(unpack_robot_state(raw_actions, self.action_type, self.robot_action_dim_info, source_type="obs"))
+            action_list.append(unpack_action(raw_actions, self.action_type, self.robot_action_dim_info))
         return action_list

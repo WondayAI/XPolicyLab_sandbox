@@ -1,5 +1,5 @@
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action, policy_checkpoint, latest_numbered
 import inspect
-import json
 import os
 import sys
 from collections import deque
@@ -11,7 +11,6 @@ import torch
 from PIL import Image
 
 from XPolicyLab.policy_template import ModelPolicy
-from XPolicyLab.utils.process_data import pack_robot_state, unpack_robot_state
 
 
 def _is_none_like(value: Any) -> bool:
@@ -79,68 +78,9 @@ def _get_instruction(obs: dict, fallback: str) -> str:
     return text if text else fallback
 
 
-def _load_simple_yaml(path: Path) -> dict:
-    try:
-        import yaml
-
-        with path.open("r", encoding="utf-8") as f:
-            return yaml.safe_load(f) or {}
-    except Exception:
-        data: dict[str, Any] = {}
-        stack: list[tuple[int, dict]] = [(-1, data)]
-        with path.open("r", encoding="utf-8") as f:
-            for line in f:
-                raw = line.split("#", 1)[0].rstrip()
-                if not raw.strip() or ":" not in raw:
-                    continue
-                indent = len(raw) - len(raw.lstrip(" "))
-                key, value = raw.strip().split(":", 1)
-                value = value.strip().strip("\"'")
-                while stack and indent <= stack[-1][0]:
-                    stack.pop()
-                parent = stack[-1][1]
-                if value:
-                    parent[key] = value
-                else:
-                    child: dict[str, Any] = {}
-                    parent[key] = child
-                    stack.append((indent, child))
-        return data
-
-
-def _get_env_cfg_root(model_cfg: dict[str, Any]) -> Path:
-    configured = model_cfg.get("env_cfg_root") or os.environ.get("AHA_WAM_ENV_CFG_ROOT")
-    if configured:
-        return Path(str(configured)).expanduser().resolve()
-    workspace_root = Path(__file__).resolve().parents[3]
-    repo_env_cfg = workspace_root / "env_cfg"
-    if repo_env_cfg.exists():
-        return repo_env_cfg
-    raise FileNotFoundError(
-        "env_cfg root not found. Set env_cfg_root in deploy.yml or the "
-        "AHA_WAM_ENV_CFG_ROOT env var to your RoboDojo env_cfg directory."
-    )
-
-
-def _get_robot_action_dim_info(env_cfg_type: str, env_cfg_root: Path) -> dict:
-    env_cfg = _load_simple_yaml(env_cfg_root / f"{env_cfg_type}.yml")
-    robot_name = env_cfg["config"]["robot"]
-    with (env_cfg_root / "robot" / "_robot_info.json").open("r", encoding="utf-8") as f:
-        return json.load(f)[robot_name]
-
-
-def _pack_robot_state(obs: dict, action_type: str, robot_action_dim_info: dict) -> np.ndarray:
-    # The shared boundary accepts legacy joint_state as well as arm_joint_state.
-    return pack_robot_state(obs, action_type, robot_action_dim_info)
-
-
-def _unpack_robot_state(actions, action_type: str, robot_action_dim_info: dict) -> list[dict]:
-    result = unpack_robot_state(actions, action_type, robot_action_dim_info)
-    # This adapter always returns an action chunk, including for one action.
-    return [result] if isinstance(result, dict) else result
-
-
 class Model(ModelPolicy):
+    max_num_envs = 1
+
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         self.action_type = str(self.model_cfg["action_type"])
@@ -148,8 +88,7 @@ class Model(ModelPolicy):
         if self.action_type != "joint":
             raise ValueError("aha-wam was trained for joint/qpos actions; use action_type=joint.")
 
-        self.env_cfg_root = _get_env_cfg_root(self.model_cfg)
-        self.robot_action_dim_info = _get_robot_action_dim_info(self.env_cfg_type, self.env_cfg_root)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.default_instruction = str(self.model_cfg.get("default_instruction") or "follow the instruction")
         self.pending_actions: deque[np.ndarray] = deque()
         self.last_obs = None
@@ -157,15 +96,13 @@ class Model(ModelPolicy):
         self.allow_dummy_policy = _parse_bool(self.model_cfg.get("allow_dummy_policy", False))
         self._chunks_since_video_prefill = 0
 
-        self.elava_root = Path(str(self.model_cfg["elava_root"])).expanduser().resolve()
+        self.elava_root = Path(self.model_cfg["elava_root"] or Path(__file__).parent / "AHAWAM").expanduser().resolve()
         self.elava_src = self.elava_root / "src"
-        self.checkpoint_path = Path(str(self.model_cfg["checkpoint_path"])).expanduser().resolve()
-        self.dataset_stats_path = Path(str(self.model_cfg["dataset_stats_path"])).expanduser().resolve()
-        if not self.allow_dummy_policy and not self.checkpoint_path.exists():
-            raise FileNotFoundError(f"Checkpoint not found: {self.checkpoint_path}")
-        if not self.allow_dummy_policy and not self.dataset_stats_path.exists():
-            raise FileNotFoundError(f"dataset_stats.json not found: {self.dataset_stats_path}")
-
+        if not self.allow_dummy_policy:
+            checkpoint = policy_checkpoint(model_cfg, __file__)
+            self.checkpoint_path = (latest_numbered(checkpoint, "checkpoints/weights/step_*.pt")
+                                    if checkpoint.is_dir() else checkpoint)
+            self.dataset_stats_path = Path(model_cfg["dataset_stats_path"] or self.checkpoint_path.parents[2] / "dataset_stats.json")
         diffsynth_base = self.model_cfg.get("diffsynth_model_base_path")
         if not _is_none_like(diffsynth_base):
             os.environ["DIFFSYNTH_MODEL_BASE_PATH"] = str(Path(str(diffsynth_base)).expanduser().resolve())
@@ -205,7 +142,6 @@ class Model(ModelPolicy):
             self._warmup()
         print(
             "[aha-wam] initialized "
-            f"ckpt={self.checkpoint_path} stats={self.dataset_stats_path} "
             f"horizon={self.action_horizon} replan_steps={self.replan_steps} "
             f"num_chunks={getattr(self.policy, 'num_chunks', self.action_horizon // max(self.replan_steps, 1))} "
             f"chunks_per_video_prefill={self.chunks_per_video_prefill} "
@@ -272,7 +208,7 @@ class Model(ModelPolicy):
         policy.action_horizon = int(self.model_cfg.get("action_horizon") or int(cfg.data.train.num_frames) - 1)
         policy.num_inference_steps = _parse_optional_int(self.model_cfg.get("num_inference_steps"))
         policy.sigma_shift = _parse_optional_float(self.model_cfg.get("sigma_shift"))
-        policy.seed = _parse_optional_int(self.model_cfg.get("seed"))
+        policy.seed = _parse_optional_int(self.model_cfg.get("inference_seed"))
         policy.text_cfg_scale = float(self.model_cfg.get("text_cfg_scale", 1.0))
         policy.negative_prompt = str(self.model_cfg.get("negative_prompt", ""))
         policy.rand_device = str(self.model_cfg.get("rand_device", "cpu"))
@@ -428,7 +364,7 @@ class Model(ModelPolicy):
 
     def _predict_chunk(self, obs: dict, instruction: str) -> np.ndarray:
         image_tensor = self._build_image_tensor(obs)
-        state = _pack_robot_state(obs, self.action_type, self.robot_action_dim_info).astype(np.float32)
+        state = pack_observation(obs, self.action_type, self.robot_action_dim_info).astype(np.float32)
         proprio = self._normalize_state(state)
         prompt = self.default_prompt_template.format(task=instruction)
 
@@ -468,32 +404,19 @@ class Model(ModelPolicy):
         for action in chunk:
             self.pending_actions.append(np.asarray(action, dtype=np.float32))
 
-    def update_obs(self, obs):
+    def update_obs(self, obs_list, env_ids=None):
+        obs, = obs_list
         self.last_obs = obs
         self.last_instruction = _get_instruction(obs, self.default_instruction)
 
-    def update_obs_batch(self, obs_list):
-        del obs_list
-        raise NotImplementedError(
-            "AHA-WAM keeps mutable rollout/history state and does not support batched "
-            "multi-environment evaluation. Run one policy-server process per environment."
-        )
-
-    def get_action(self):
+    def get_action(self, env_ids=None):
         if self.last_obs is None:
             raise ValueError("No observation available. Call update_obs before get_action.")
         if not self.pending_actions:
             self._fill_action_queue(self.last_obs, self.last_instruction)
         actions = list(self.pending_actions)
         self.pending_actions.clear()
-        return _unpack_robot_state(actions, self.action_type, self.robot_action_dim_info)
-
-    def get_action_batch(self, env_idx_list):
-        del env_idx_list
-        raise NotImplementedError(
-            "AHA-WAM batched evaluation is disabled because sharing one model instance "
-            "would contaminate rollout/history state across environments."
-        )
+        return [unpack_action(actions, self.action_type, self.robot_action_dim_info)]
 
     def reset(self):
         self.pending_actions.clear()

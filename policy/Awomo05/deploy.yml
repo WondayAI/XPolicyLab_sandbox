@@ -1,17 +1,9 @@
-# Prepared public weights. The server receives RGB; BGR models require explicit opt-in.
+# Prepared public weights. The policy receives RGB; BGR models require explicit opt-in.
 policy_name: Awomo05
-protocol: ws
-host: localhost
-port: null
-bench_name: null
-task_name: null
 ckpt_name: null
-env_cfg_type: null
-action_type: null
+action_type: joint
+checkpoint_seed: 0
 action_dim: null
-gpu_id: null
-seed: null
-eval_batch: true
 ckpt: null
 weights_dir: null
 qwen_vl_path: null
@@ -30,3 +22,4 @@ input_color_order: rgb
 max_env_batch_size: 10
 dit_serial: true
 default_instruction: ""
+inference_seed: 0

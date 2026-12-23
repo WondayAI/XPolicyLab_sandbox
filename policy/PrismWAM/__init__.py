@@ -1,1 +1,1 @@
-"""PrismWAM policy adapter for XPolicyLab."""
+from .model import Model as Policy

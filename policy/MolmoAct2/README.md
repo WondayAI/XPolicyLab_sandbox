@@ -53,11 +53,13 @@ Then use the resulting path as `ckpt_name`, for example `checkpoints/MolmoAct2-R
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. Set `NUM_ENVS` to select the number of parallel slots.
+
 The policy side uses the adapter's `uv` environment. Only `env_cfg_type=arx_x5` with `action_type=joint` is supported by this checkpoint.
 
 ```bash
 cd XPolicyLab/policy/MolmoAct2
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
   <policy_gpu_id> <env_gpu_id> uv <eval_env_conda_env>
 ```
 
@@ -67,7 +69,7 @@ Offline XPolicyLab wiring check:
 EVAL_ENV_TYPE=debug bash eval.sh \
   RoboDojo stack_bowls \
   'hf://hqfang/MolmoAct2-RoboDojo@68964756dbfe5b455e6b4e4aa571199aa17d087c' \
-  arx_x5 joint 0 0 0 uv base
+  arx_x5 0 0 0 uv base
 ```
 
 Leave `EVAL_ENV_TYPE` unset, or set it to `sim`, for a RoboDojo simulator rollout.

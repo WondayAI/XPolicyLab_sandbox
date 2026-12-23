@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action
+from collections import defaultdict
 import dataclasses
 import os
 import sys
@@ -12,13 +14,7 @@ import numpy as np
 import torch
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import candidate_checkpoint_roots
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 
-from .hist_live import hist_from_obs
 from .replan import replan_steps_from_env, slice_action_chunk
 
 _POLICY_DIR = Path(__file__).resolve().parent
@@ -65,6 +61,7 @@ def _resolve_checkpoint(model_cfg: dict[str, Any]) -> Path:
 
 class Model(ModelPolicy):
     """Adapt Focus-VLWA chunk inference to the XPolicyLab model contract."""
+    max_num_envs = None
 
     def __init__(self, model_cfg: dict[str, Any]):
         if not torch.cuda.is_available():
@@ -75,16 +72,14 @@ class Model(ModelPolicy):
 
         self.task_name = str(model_cfg["task_name"])
         self.action_type = model_cfg.get("action_type", "joint")
-        env_cfg_type = model_cfg.get("env_cfg_type")
-        self.robot_action_dim_info = get_robot_action_dim_info(env_cfg_type) if env_cfg_type else None
-        self.observation_window: dict[str, Any] | None = None
-        self.latest_env_indices = [0]
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.replan_steps = replan_steps_from_env()
         checkpoint = _resolve_checkpoint(model_cfg)
         config = load_model_config(checkpoint)
         history_mode = os.environ.get("FOCUS_VLWA_HISTORY_MODE") or model_cfg.get("history_mode")
-        if history_mode is not None:
-            config = dataclasses.replace(config, history_mode=history_mode)
+        if history_mode != "head_history":
+            raise ValueError(f"Unsupported ME_Brain_1 history mode {history_mode!r}")
+        config = dataclasses.replace(config, history_mode=history_mode)
         max_token_len = os.environ.get("FOCUS_VLWA_MAX_TOKEN_LEN") or model_cfg.get("max_token_len")
         if max_token_len is not None:
             config = dataclasses.replace(config, max_token_len=int(max_token_len))
@@ -98,103 +93,47 @@ class Model(ModelPolicy):
         )
         self.model = self.policy
 
-    def update_obs(self, obs: dict[str, Any]) -> None:
-        self.update_obs_batch([obs])
+    def reset(self):
+        from focus_vlwa.data.head_history import HeadHistoryBuffer
 
-    def update_obs_batch(self, obs_list: list[dict[str, Any]]) -> None:
-        self.latest_env_indices = [int(obs.get("env_idx", index)) for index, obs in enumerate(obs_list)]
-        encoded: list[dict[str, Any]] = []
-        for observation in obs_list:
-            item = encode_observation(
-                observation,
-                self.action_type,
-                self.robot_action_dim_info,
-                default_prompt=self.task_name.replace("_", " "),
-            )
-            stamped_history = hist_from_obs(observation)
-            if stamped_history is None:
-                raise ValueError("Missing client-stamped history; use the supplied deploy.py")
-            item.update(stamped_history)
-            encoded.append(item)
-        self.observation_window = stack_observations(encoded)
+        self.history = defaultdict(HeadHistoryBuffer)
+        self.observations = {}
 
-    def get_action(self, **kwargs: Any) -> Any:
-        return self.get_action_batch(env_idx_list=[self.latest_env_indices[0]], **kwargs)[0]
+    def update_obs(self, obs_list, env_ids=None):
+        ids = range(len(obs_list)) if env_ids is None else env_ids
+        self.observations = dict(zip(ids, obs_list, strict=True))
+        for i, obs in self.observations.items():
+            history = self.history[i]
+            history.observe(history.next_step, obs["vision"]["cam_head"]["color"])
 
-    def get_action_batch(self, env_idx_list: list[int] | None = None, **kwargs: Any) -> list[Any]:
-        if self.observation_window is None:
-            raise AssertionError("update_obs or update_obs_batch must be called before get_action")
-        env_idx_list = env_idx_list or self.latest_env_indices
-        action_chunks: list[Any] = []
-        for env_index in env_idx_list:
-            batch_index = self.latest_env_indices.index(env_index)
-            observation = slice_stacked_observation(self.observation_window, batch_index)
-            actions = self.policy.infer(observation, **kwargs)["actions"]
-            if self.robot_action_dim_info is not None:
-                actions = unpack_robot_state(
-                    actions,
-                    self.action_type,
-                    self.robot_action_dim_info,
-                    source_type="obs",
-                )
-            action_chunks.append(slice_action_chunk(actions, self.replan_steps))
-        return action_chunks
-
-    def reset(self) -> None:
-        self.observation_window = None
-        self.latest_env_indices = [0]
-
-    def reset_obsrvationwindows(self) -> None:
-        self.reset()
+    def get_action(self, env_ids=None):
+        chunks = []
+        for i in self.observations if env_ids is None else env_ids:
+            history = self.history[i]
+            item = encode_observation(self.observations[i], self.action_type, self.robot_action_dim_info,
+                                      default_prompt=self.task_name.replace("_", " "))
+            item.update(history.pack(history.next_step - 1))
+            actions = self.policy.infer(item)["actions"]
+            chunk = unpack_action(actions, self.action_type, self.robot_action_dim_info)
+            chunks.append(slice_action_chunk(chunk, self.replan_steps))
+        return chunks
 
 
-def encode_observation(
-    observation: dict[str, Any],
-    action_type: str,
-    robot_action_dim_info: Any,
-    *,
-    default_prompt: str,
-) -> dict[str, Any]:
-    """Convert canonical or raw RoboDojo observations into Focus-VLWA inputs."""
-    if "images" in observation and "state" in observation:
-        images = {
-            name: ensure_chw_uint8(observation["images"][name])
-            for name in ("cam_high", "cam_left_wrist", "cam_right_wrist")
-        }
-        state = np.asarray(observation["state"], dtype=np.float32)
-    else:
-        if robot_action_dim_info is None:
-            raise ValueError("env_cfg_type is required for raw environment observations")
-        images = {
-            "cam_high": ensure_chw_uint8(_extract_image(observation, ("cam_high", "cam_head", "head_camera"))),
-            "cam_left_wrist": ensure_chw_uint8(
-                _extract_image(observation, ("cam_left_wrist", "left_camera", "left_wrist"))
-            ),
-            "cam_right_wrist": ensure_chw_uint8(
-                _extract_image(observation, ("cam_right_wrist", "right_camera", "right_wrist"))
-            ),
-        }
-        state = pack_robot_state(observation, action_type, robot_action_dim_info, source_type="obs").astype(np.float32)
-    prompt = observation.get("instruction") or observation.get("prompt") or default_prompt
-    return {"state": state, "images": images, "prompt": str(prompt)}
+def encode_observation(observation, action_type, robot_action_dim_info, *, default_prompt):
+    vision = observation["vision"]
+    images = {
+        "cam_high": ensure_chw_uint8(vision["cam_head"]["color"]),
+        "cam_left_wrist": ensure_chw_uint8(vision["cam_left_wrist"]["color"]),
+        "cam_right_wrist": ensure_chw_uint8(vision["cam_right_wrist"]["color"]),
+    }
+    state = pack_observation(observation, action_type, robot_action_dim_info).astype(np.float32)
+    return {"state": state, "images": images, "prompt": observation["instruction"] or default_prompt}
 
 
-def _extract_image(observation: dict[str, Any], candidates: tuple[str, ...]) -> Any:
-    vision = observation.get("vision", {})
-    for name in candidates:
-        if name not in vision:
-            continue
-        image = vision[name]
-        if isinstance(image, dict):
-            for key in ("color", "rgb"):
-                if key in image:
-                    return image[key]
-        return image
-    raise KeyError(f"No image found for camera names: {candidates}")
 
 
 def ensure_chw_uint8(image: Any) -> np.ndarray:
-    """Return server-decoded RGB pixels as a contiguous CHW uint8 array."""
+    """Return decoded RGB pixels as a contiguous CHW uint8 array."""
     array = np.asarray(image)
     if array.ndim != 3:
         raise ValueError(f"Expected a rank-three image, got {array.shape}")
@@ -207,28 +146,3 @@ def ensure_chw_uint8(image: Any) -> np.ndarray:
     elif array.shape[0] not in (1, 3):
         raise ValueError(f"Unsupported image shape: {array.shape}")
     return np.ascontiguousarray(array)
-
-
-def stack_observations(observations: list[dict[str, Any]]) -> dict[str, Any]:
-    """Stack observations while retaining prompts as Python strings."""
-    return {
-        "state": np.stack([item["state"] for item in observations]),
-        "images": {
-            name: np.stack([item["images"][name] for item in observations])
-            for name in ("cam_high", "cam_left_wrist", "cam_right_wrist")
-        },
-        "prompt": [item["prompt"] for item in observations],
-        "hist_images": np.stack([item["hist_images"] for item in observations]),
-        "hist_mask": np.stack([item["hist_mask"] for item in observations]),
-    }
-
-
-def slice_stacked_observation(observation: dict[str, Any], index: int) -> dict[str, Any]:
-    """Select one environment observation for the single-sample inference API."""
-    return {
-        "state": observation["state"][index],
-        "images": {name: value[index] for name, value in observation["images"].items()},
-        "prompt": observation["prompt"][index],
-        "hist_images": observation["hist_images"][index],
-        "hist_mask": observation["hist_mask"][index],
-    }

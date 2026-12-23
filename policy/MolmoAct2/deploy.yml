@@ -1,15 +1,7 @@
 policy_name: MolmoAct2
-protocol: ws
-host: localhost
-port: 6000
-bench_name: null
-task_name: null
 ckpt_name: null
-env_cfg_type: null
-seed: null
 action_type: joint
-gpu_id: null
-eval_batch: true
+checkpoint_seed: 0
 
 # Direct Hugging Face inference defaults for MolmoAct2-RoboDojo.
 hf_repo_id: hqfang/MolmoAct2-RoboDojo
@@ -23,3 +15,4 @@ enable_cuda_graph: false
 dtype: bfloat16
 device: cuda
 policy_uv_env_path: .
+inference_seed: 0

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action, policy_checkpoint, latest_numbered
 import dataclasses
 from pathlib import Path
 import sys
@@ -8,11 +9,6 @@ import cv2
 import numpy as np
 
 from XPolicyLab.policy_template import ModelPolicy
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 
 
 POLICY_DIR = Path(__file__).resolve().parent
@@ -22,11 +18,13 @@ SRC_DIR = OFFLINE_DIR / "src"
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg):
         self.model_cfg = model_cfg
         self.action_type = model_cfg["action_type"]
         self.env_cfg_type = model_cfg["env_cfg_type"]
-        self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.expected_action_dim = sum(self.robot_action_dim_info["arm_dim"]) + sum(
             self.robot_action_dim_info["ee_dim"]
         )
@@ -40,16 +38,10 @@ class Model(ModelPolicy):
         print("[RISE] Model initialized from checkpoint.")
 
     def _load_policy(self, model_cfg):
-        checkpoint_path = model_cfg.get("checkpoint_path")
-        if not checkpoint_path or checkpoint_path == "null":
-            raise FileNotFoundError(
-                "RISE checkpoint_path is required for real inference. "
-                "Set RISE_CHECKPOINT_PATH or deploy.yml checkpoint_path."
-            )
-
-        checkpoint_dir = _resolve_policy_path(checkpoint_path)
-        if not checkpoint_dir.exists():
-            raise FileNotFoundError(f"RISE checkpoint does not exist: {checkpoint_path}")
+        checkpoint_dir = policy_checkpoint(model_cfg, __file__)
+        stages = checkpoint_dir / "Policy_offline_release" / "Policy_offline_release"
+        if stages.is_dir():
+            checkpoint_dir = latest_numbered(stages, "[0-9]*")
 
         if str(SRC_DIR) not in sys.path:
             sys.path.insert(0, str(SRC_DIR))
@@ -70,23 +62,20 @@ class Model(ModelPolicy):
             pytorch_device=device,
         )
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
-        for obs in obs_list:
-            env_idx = int(obs.get("env_idx", 0))
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        self._obs_by_env.clear()
+        for env_idx, obs in zip(env_ids, obs_list, strict=True):
             self._obs_by_env[env_idx] = encode_obs(obs, self.action_type, self.robot_action_dim_info)
 
-    def get_action(self):
-        return self.get_action_batch([0])[0]
-
-    def get_action_batch(self, env_idx_list):
+    def get_action(self, env_ids=None):
+        if env_ids is None:
+            env_ids = list(self._obs_by_env)
         if self.policy is None:
             raise RuntimeError("RISE policy is not loaded.")
 
         action_batch = []
-        for env_idx in env_idx_list:
+        for env_idx in env_ids:
             env_idx = int(env_idx)
             if env_idx not in self._obs_by_env:
                 raise KeyError(f"No observation has been provided for env_idx={env_idx}.")
@@ -103,7 +92,7 @@ class Model(ModelPolicy):
 
             actions = actions[..., : self.expected_action_dim]
             action_batch.append(
-                unpack_robot_state(actions, self.action_type, self.robot_action_dim_info, source_type="obs")
+                unpack_action(actions, self.action_type, self.robot_action_dim_info)
             )
 
         return action_batch
@@ -119,7 +108,7 @@ def encode_obs(observation, action_type, robot_action_dim_info):
             "hand_left": _standardize_rgb(observation["vision"]["cam_left_wrist"]["color"]),
             "hand_right": _standardize_rgb(observation["vision"]["cam_right_wrist"]["color"]),
         },
-        "state": pack_robot_state(observation, action_type, robot_action_dim_info, source_type="obs").astype(np.float32),
+        "state": pack_observation(observation, action_type, robot_action_dim_info).astype(np.float32),
         "prompt": _extract_prompt(observation),
     }
 
@@ -173,7 +162,7 @@ def _override_train_config(train_cfg, model_cfg):
             model=dataclasses.replace(train_cfg.model, action_dim=int(action_dim)),
         )
 
-    seed = model_cfg.get("seed")
+    seed = model_cfg.get("inference_seed")
     if seed is not None:
         train_cfg = dataclasses.replace(train_cfg, seed=int(seed))
 

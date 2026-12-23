@@ -1,17 +1,17 @@
+from XPolicyLab.utils.policy_io import unpack_action
 import re
 
 import numpy as np
 
-from XPolicyLab.utils.process_data import unpack_robot_state
 from ..Liber_0_lite.model import Model as BaseModel, _required_path
 from .generation import HighLevelEngine, HierarchyState
 from .runtime import infer_action_chunk
 
 
 class Model(BaseModel):
+    max_num_envs = 1
+
     def __init__(self, model_cfg):
-        if model_cfg['eval_batch']:
-            raise NotImplementedError('Liber_0_preview requires eval_batch=false.')
         super().__init__(model_cfg)
         self.engine = HighLevelEngine(
             _required_path(model_cfg, 'context_model_path'), device=model_cfg['device'],
@@ -21,10 +21,17 @@ class Model(BaseModel):
 
     def reset(self):
         super().reset()
+        self.observation = self.episode_cue = None
+        self.replan_index = 0
         self.context = None
         self.locked = False
 
-    def get_action(self):
+    def update_obs(self, obs_list, env_ids=None):
+        obs, = obs_list
+        self.observation, self.instruction = self._encode_observation(obs, self.episode_cue)
+        self.episode_cue = self.observation["visual_cue_rgb"]
+
+    def get_action(self, env_ids=None):
         if self.observation is None:
             raise RuntimeError('Call update_obs after reset before requesting actions.')
         if self.context is None:
@@ -55,10 +62,4 @@ class Model(BaseModel):
         if actions.shape != (self.policy.action_horizon, self.action_dim) or not np.isfinite(actions).all():
             raise ValueError(f'Invalid predicted action chunk: {actions.shape}')
         self.replan_index += 1
-        return unpack_robot_state(actions[:self.replan_steps], self.action_type, self.robot_action_dim_info)
-
-    def update_obs_batch(self, obs_list):
-        raise NotImplementedError('Liber_0_preview requires eval_batch=false.')
-
-    def get_action_batch(self, env_idx_list=None):
-        raise NotImplementedError('Liber_0_preview requires eval_batch=false.')
+        return [unpack_action(actions[:self.replan_steps], self.action_type, self.robot_action_dim_info)]

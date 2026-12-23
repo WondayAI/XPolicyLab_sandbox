@@ -1,32 +1,13 @@
-"""Wall-X policy server for XPolicyLab.
+"""Wall-X keyframe memory, recorded on every control step for each slot."""
 
-Wraps the wall-x serving stack (``wall_x.serving.robodojo``), which implements the
-native RoboDojo observation/action layout and the checkpoint's keyframe memory.
-One instance per server process; ``deploy.eval_one_episode`` (one environment)
-or ``deploy.eval_one_episode_batch`` (``eval_batch: true``) drives it.
-
-The keyframe memory is per episode, but the client holds it: every request
-carries its episode's memory state and gets the updated state back. The server
-therefore keeps nothing between requests, and requests from different
-environments can share one forward pass.
-
-RPC surface (reachable through ``model_client.call(func_name=...)``):
-
-======================  ====================================================
-``reset``               new episode; returns the initial client memory state
-``infer(obs)``          observation in, ``{actions, kfmem_state}`` out
-``infer_batch(obs[])``  one ``infer`` result per observation, one forward
-``update_obs`` /        the legacy pair; prefer ``infer`` so the two halves
-``get_action``          cannot interleave with another request
-======================  ====================================================
-"""
-
+from XPolicyLab.utils.policy_io import policy_dimensions, named_observation, action_chunks
+import os
+from .memory_client import KFMemClientState
 from pathlib import Path
 
 import numpy as np
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
-from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
 #: The checkpoint predicts this many steps; the client replays the first half.
 DEFAULT_ACTION_CHUNK = 32
@@ -45,7 +26,7 @@ _EE_ACTION_KEYS = {
 
 
 class Model(ModelPolicy):
-    """XPolicyLab entry point; ``model_cfg`` is ``deploy.yml`` plus overrides."""
+    max_num_envs = None
 
     def __init__(self, model_cfg):
         super().__init__()
@@ -54,7 +35,7 @@ class Model(ModelPolicy):
         self.action_type = self.model_cfg.get("action_type")
 
         # Robot dimensions come from the shared lookup, never from a local table.
-        self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self._check_action_layout()
 
         checkpoint_path = self._resolve_checkpoint()
@@ -70,8 +51,10 @@ class Model(ModelPolicy):
             policy_config, infer_config, memory_overrides=memory_overrides
         )
         self.model = self.policy
-        #: Episode state travels with each request, so environments may batch.
-        self.eval_batch = True
+        self.horizon = policy_config.action_chunk_length
+        self.replan_steps = policy_config.replan_steps
+        if not 0 < self.replan_steps <= self.horizon:
+            raise ValueError(f"Invalid WallX replan interval {self.replan_steps} for horizon {self.horizon}")
         print(
             f"[Model] WallX ready: ckpt={checkpoint_path} "
             f"chunk={policy_config.action_chunk_length} "
@@ -96,7 +79,7 @@ class Model(ModelPolicy):
             )
 
     def _resolve_checkpoint(self):
-        explicit = self.model_cfg.get("checkpoint_path")
+        explicit = os.environ.get("WALLX_CHECKPOINT") or self.model_cfg.get("checkpoint_path")
         if explicit:
             return str(explicit)
         policy_dir = Path(__file__).resolve().parent
@@ -112,7 +95,7 @@ class Model(ModelPolicy):
         action_chunk = self.model_cfg.get("action_chunk_length", DEFAULT_ACTION_CHUNK)
         config = RoboDojoPolicyConfig(
             checkpoint_path=checkpoint_path,
-            train_config_path=self.model_cfg.get("train_config_path"),
+            train_config_path=os.environ.get("WALLX_TRAIN_CONFIG") or self.model_cfg.get("train_config_path"),
             norm_key=self.model_cfg.get("norm_key", "ex_normal"),
             model_device=self.model_cfg.get("device", "cuda:0"),
             robot_type=self.model_cfg.get("robot_type", "desktop"),
@@ -141,40 +124,39 @@ class Model(ModelPolicy):
                     raise ValueError(f"invalid action entry: {name}")
         return actions
 
-    # ------------------------------------------------------------------
-    # ModelPolicy contract
-    # ------------------------------------------------------------------
-    def update_obs(self, obs):
-        self.policy.update_obs(obs)
-
-    def update_obs_batch(self, obs_list):
-        raise NotImplementedError(
-            "WallX returns each request's memory state with its actions; "
-            "use infer_batch"
-        )
-
-    def get_action(self):
-        return self._validate_actions(self.policy.get_action()["actions"])
-
-    def get_action_batch(self, env_idx_list=None):
-        raise NotImplementedError(
-            "WallX returns each request's memory state with its actions; "
-            "use infer_batch"
-        )
-
     def reset(self):
-        return self.policy.reset()
+        self.memory = {}
+        self.frames = {}
+        self.observations = {}
 
-    def infer(self, obs):
-        """One request; safer than update_obs + get_action over two RPCs."""
-        self.policy.update_obs(obs)
-        result = self.policy.get_action()
-        self._validate_actions(result["actions"])
-        return result
+    def update_obs(self, obs_list, env_ids=None):
+        self.ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        for i, obs in zip(self.ids, obs_list, strict=True):
+            if i not in self.memory:
+                memory = KFMemClientState(f"slot-{i}", capacity=self.model_cfg["capacity"])
+                memory.reset(self.policy.reset())
+                self.memory[i] = memory
+                self.frames[i] = 0
+            else:
+                self.frames[i] += 1
+            self.memory[i].record_frame(self.frames[i], obs["vision"]["cam_head"]["color"])
+            self.observations[i] = named_observation(obs)
 
-    def infer_batch(self, obs_list):
-        """Several environments' requests in one forward; results keep their order."""
-        results = self.policy.infer_batch(list(obs_list))
-        for result in results:
-            self._validate_actions(result["actions"])
-        return results
+    def get_action(self, env_ids=None):
+        ids = self.ids if env_ids is None else env_ids
+        requests = []
+        for i in ids:
+            frame = self.frames[i]
+            requests.append({
+                **self.observations[i], "task_id": self.model_cfg["task_name"], "sim_frame": frame,
+                "kfmem_client_state_v1": self.memory[i].request_state(frame),
+                "kfmem_history": self.memory[i].history(frame),
+            })
+        chunks = []
+        for i, result in zip(ids, self.policy.infer_batch(requests), strict=True):
+            actions = self._validate_actions(result["actions"])
+            if len(actions) != self.horizon:
+                raise ValueError(f"WallX slot {i} returned {len(actions)} actions, expected {self.horizon}")
+            self.memory[i].accept_result(result["kfmem_state"])
+            chunks.append(actions[:self.replan_steps])
+        return action_chunks(chunks)

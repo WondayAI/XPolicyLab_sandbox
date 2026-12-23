@@ -1,16 +1,7 @@
 # ==================== XPolicyLab basic configuration ====================
 policy_name: GalaxeaVLA
-protocol: ws
-bench_name: null
-task_name: null
-env_cfg_type: null
-seed: null
 action_type: joint
-eval_batch: true
-
-# server bind (port is injected by setup_eval_policy_server.sh)
-port: null
-host: localhost
+checkpoint_seed: 0
 
 result_dir: "./results/GalaxeaVLA/"
 
@@ -22,7 +13,6 @@ model_variant: g0plus
 task_config_name: real/g0plus_xpolicylab_finetune
 
 # Local backbone dir (PaliGemma for g0plus / SmolVLM2 for g0tiny). If null,
-# setup_eval_policy_server.sh uses GALAXEA_PALIGEMMA_PATH or weights/paligemma-3b-pt-224.
 paligemma_path: null
 
 # Flow-matching denoising steps at inference (null -> use the config default).
@@ -34,3 +24,5 @@ replan_steps: null
 
 # Extra hydra overrides forwarded to compose(), e.g. ["model.model_arch.foo=bar"].
 hydra_overrides: []
+
+policy_uv_env_path: GalaxeaVLA

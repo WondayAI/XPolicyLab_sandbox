@@ -7,13 +7,13 @@ path behind the paper's RoboDojo numbers. Images arrive already decoded (RGB arr
 """
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, named_observation, action_chunks
 import importlib.util
 import os
 from pathlib import Path
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
-from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
 POLICY_DIR = Path(__file__).resolve().parent
 UPSTREAM_DIR = Path(os.environ.get("RESWAM_REPO") or POLICY_DIR / "ResWAM").resolve()
@@ -36,11 +36,13 @@ def _none(value):
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         if self.model_cfg["action_type"] != "joint":
             raise ValueError(f"ResWAM is trained on absolute joint targets, got action_type={self.model_cfg['action_type']!r}")
-        dims = get_robot_action_dim_info(self.model_cfg["env_cfg_type"])
+        dims = policy_dimensions(model_cfg)
         if list(dims["arm_dim"]) != [6, 6] or list(dims["ee_dim"]) != [1, 1]:
             raise ValueError(f"ResWAM-RoboDojo expects a 2x(6+1) joint robot (arx_x5), got {dims}")
 
@@ -68,7 +70,7 @@ class Model(ModelPolicy):
         self.seed_fields = {
             "base_seed": int(upstream.DEFAULT_BASE_SEED if _none(base_seed) else base_seed),
             "task": str(self.model_cfg.get("task_name", "")),
-            "eval_seed": str(self.model_cfg.get("seed", 0)),
+            "eval_seed": str(self.model_cfg.get("inference_seed", 0)),
             "checkpoint_sha256": self.policy.checkpoint_sha256,
         }
         self.observations: dict[int, dict] = {}
@@ -77,12 +79,10 @@ class Model(ModelPolicy):
         print(f"[ResWAM] loaded {checkpoint} (sha256 {self.policy.checkpoint_sha256[:12]}), "
               f"execute_horizon={self.execute_horizon}", flush=True)
 
-    def update_obs(self, obs):
-        self.observations[int(obs.get("env_idx", 0))] = obs
-
-    def update_obs_batch(self, obs_list):
-        for obs in obs_list:
-            self.update_obs(obs)
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        obs_list = [named_observation(obs) for obs in obs_list]
+        self.observations = dict(zip(env_ids, obs_list, strict=True))
 
     def _act(self, env_indices):
         observations = [self.observations[index] for index in env_indices]
@@ -94,14 +94,9 @@ class Model(ModelPolicy):
         chunks = self.policy.predict(observations, seeds)
         return [[self._unpack_action(row) for row in chunk[: self.execute_horizon]] for chunk in chunks]
 
-    def get_action(self):
-        if len(self.observations) != 1:
-            raise RuntimeError("get_action needs exactly one observed environment; use get_action_batch")
-        return self._act(list(self.observations))[0]
-
-    def get_action_batch(self, env_idx_list=None):
-        indices = list(env_idx_list) if env_idx_list is not None else sorted(self.observations)
-        return self._act([int(index) for index in indices])
+    def get_action(self, env_ids=None):
+        indices = list(env_ids) if env_ids is not None else sorted(self.observations)
+        return action_chunks(self._act([int(index) for index in indices]))
 
     def reset(self):
         self.observations.clear()

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action, policy_checkpoint, latest_numbered
 import os
 import sys
 from pathlib import Path
@@ -25,14 +26,6 @@ def _require_path(path: str | None, name: str) -> str:
     return path
 
 
-def _process_data_helpers():
-    from XPolicyLab.utils.process_data import (
-        get_robot_action_dim_info,
-        pack_robot_state,
-        unpack_robot_state,
-    )
-
-    return get_robot_action_dim_info, pack_robot_state, unpack_robot_state
 
 
 def _extract_camera(observation: dict[str, Any], camera_name: str) -> np.ndarray:
@@ -272,12 +265,13 @@ def _lookup_config(config: Any, path: tuple[str, ...], default: Any = None) -> A
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         self.action_type = self.model_cfg["action_type"]
         self.env_cfg_type = self.model_cfg["env_cfg_type"]
-        get_robot_action_dim_info, _, _ = _process_data_helpers()
-        self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.expected_action_dim = sum(self.robot_action_dim_info["arm_dim"]) + sum(self.robot_action_dim_info["ee_dim"])
         # Older arx_x5 checkpoints were trained before the dataloader stopped
         # padding 6-D arm keys to 7-D. Keep the layout only for compatibility
@@ -360,7 +354,9 @@ class Model(ModelPolicy):
         self._last_examples = None
 
     def get_model(self, model_cfg):
-        checkpoint_path = _require_path(model_cfg.get("checkpoint_path"), "checkpoint_path")
+        checkpoint_path = policy_checkpoint(model_cfg, __file__)
+        if checkpoint_path.is_dir():
+            checkpoint_path = latest_numbered(checkpoint_path, "checkpoints/steps_*_pytorch_model.pt")
 
         # Load exactly the checkpoint-side config.yaml and dataset_statistics.json.
         # Deployment config must not override model shape, backbone paths, or
@@ -432,7 +428,7 @@ class Model(ModelPolicy):
                           training time (via `pad_action_state_with_key`).
 
         Used by `_unpad_actions` to drop the padded slots from the model output
-        before unnormalization / `unpack_robot_state`.
+        before unnormalization / `unpack_action`.
         """
         from lda.dataloader.gr00t_lerobot.data_config import ROBOT_TYPE_CONFIG_MAP
         from lda.dataloader.gr00t_lerobot.datasets import pad_action_state_with_key
@@ -526,16 +522,11 @@ class Model(ModelPolicy):
             raise KeyError(f"unnorm_key {unnorm_key!r} not found in checkpoint stats.")
         return self.model.norm_stats[unnorm_key].get("state")
 
-    def update_obs(self, obs):
-        self._last_example = self.encode_obs(obs)
-        self._last_examples = [self._last_example]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        self._last_examples = {i: self.encode_obs(obs, i) for i, obs in zip(env_ids, obs_list, strict=True)}
 
-    def update_obs_batch(self, obs_list):
-        self._last_examples = [self.encode_obs(obs) for obs in obs_list]
-        self._last_example = self._last_examples[0] if self._last_examples else None
-
-    def encode_obs(self, observation):
-        env_idx = int(observation.get("env_idx", 0))
+    def encode_obs(self, observation, env_idx):
         # Build the flat (V*T) image list in the order `predict_action` expects:
         # `rearrange(curr_imgs, "b (v t) c h w -> b v t c h w", v=num_views)` consumes
         # frames in (view-major, time-minor) order, i.e.
@@ -563,12 +554,10 @@ class Model(ModelPolicy):
         }
 
         if self.use_state:
-            _, pack_robot_state, _ = _process_data_helpers()
-            raw_state = pack_robot_state(
+            raw_state = pack_observation(
                 observation,
                 self.action_type,
                 self.robot_action_dim_info,
-                source_type="obs",
             ).astype(np.float32)
 
             state_buf = self._state_history.setdefault(env_idx, [])
@@ -629,24 +618,14 @@ class Model(ModelPolicy):
             )
         return actions
 
-    def get_action(self):
-        actions = self._predict([self._last_example])[0]
-        _, _, unpack_robot_state = _process_data_helpers()
-        return unpack_robot_state(
-            actions,
-            self.action_type,
-            self.robot_action_dim_info,
-            source_type="obs",
-        )
-
-    def get_action_batch(self, env_idx_list):
+    def get_action(self, env_ids=None):
         if self._last_examples is None:
-            raise RuntimeError("No batch observation has been provided. Call update_obs_batch() first.")
+            raise RuntimeError("No batch observation has been provided. Call update_obs() first.")
 
-        actions = self._predict(self._last_examples)
-        _, _, unpack_robot_state = _process_data_helpers()
+        ids = list(self._last_examples) if env_ids is None else env_ids
+        actions = self._predict([self._last_examples[i] for i in ids])
         return [
-            unpack_robot_state(env_actions, self.action_type, self.robot_action_dim_info, source_type="obs")
+            unpack_action(env_actions, self.action_type, self.robot_action_dim_info)
             for env_actions in actions
         ]
 

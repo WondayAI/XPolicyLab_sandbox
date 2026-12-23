@@ -45,33 +45,13 @@ Pretrained model: [zlm898/Era0-5B-Pt-HistView](https://huggingface.co/zlm898/Era
 
 ## Evaluation
 
-Run one task and seed from this policy directory:
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. Set `NUM_ENVS` to select the number of parallel slots.
 
 ```bash
-ERA0_EXECUTION_PROFILE=official bash eval.sh RoboDojo stack_bowls \
-  era0 arx_x5 ee 0 0 0 .venv RoboDojo
+cd XPolicyLab/policy/Era0
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
+  <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
 ```
-
-The final two arguments select the policy and simulator environments. Replace the final `RoboDojo` with your simulator environment name or Python executable. Argument conventions: [XPolicyLab README](../../README.md).
-
-Run all SDK default tasks with native episode counts for seeds 0, 1 and 2:
-
-```bash
-POLICY_ENV=.venv bash eval_three_seeds.sh \
-  --checkpoint "$ERA0_CHECKPOINT_PATH" --sim-env RoboDojo \
-  --gpu-ids 0,1,2,3,4,5,6,7 --execution-profile official \
-  --output "/path/to/eval_$(date +%F_%H%M%S)" --run
-```
-
-Omit `--run` to preview the plan. Fewer GPUs are supported, for example `--gpu-ids 0,1`.
-
-To split evaluation across three jobs, run the same command with `--seeds 0`, `--seeds 1` or `--seeds 2`, respectively. Use a separate output directory for each job, the same matching model and checkpoint name, and add `--skip-summary` to avoid concurrent summary writes. Once all jobs finish, run from the RoboDojo root in its simulator environment:
-
-```bash
-bash scripts/robodojo.sh summarize
-```
-
-For a small diagnostic run, add `--seeds 0 --eval-num 2 --num-envs 2 --tasks-file /path/to/tasks.txt`. Diagnostic runs are partial evaluations.
 
 ## Local results
 

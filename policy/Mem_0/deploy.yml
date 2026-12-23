@@ -1,24 +1,9 @@
 # Mem_0 deployment config.
-# policy_name MUST equal the policy folder/import name. Values set to null are
-# provided by setup_eval_policy_server.sh --overrides at launch time.
 policy_name: Mem_0
-protocol: ws
-
-# Server transport (setup_policy_server.py reads port/host).
-port: null
-host: localhost
-
-# Overridden by eval scripts
-bench_name: null
-task_name: null
 ckpt_name: null
-env_cfg_type: null
-action_type: null
+action_type: joint
+checkpoint_seed: 0
 action_dim: null
-seed: null
-
-# Client/debug routing
-eval_batch: false # Mem_0 MemoryBank is per-episode stateful -> single-env only
 
 # Runtime / inference settings
 device: cuda:0
@@ -28,11 +13,10 @@ norm_way: minmax  # minmax | meanstd | quantile (must match the norm_stats file)
 # Task type: M1 | Mn (auto-set from task_name via task_config.json when null)
 task_type: null
 
-# Checkpoints / stats (resolved by setup_eval_policy_server.sh via _artifact_paths.sh).
 execution_ckpt: null            # e.g. checkpoints/<dataset>-<ckpt>-<env>-<action>-<seed>/final_step*.pt
 state_stats_path: null          # e.g. assets/<ckpt_name>/norm_stats.json
 
-# Mn planning (execution server calls external vLLM)
+# Mn planning (policy calls external vLLM)
 planning_module_config_path: Mem_0/source/config/planning_module_inference.yaml
 vllm_url: null
 global_task: null

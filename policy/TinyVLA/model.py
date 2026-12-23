@@ -1,3 +1,4 @@
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action, policy_checkpoint, latest_numbered
 import pickle
 import sys
 from pathlib import Path
@@ -7,11 +8,6 @@ import numpy as np
 import torch
 
 from XPolicyLab.policy_template import ModelPolicy
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 
 
 TINYVLA_DIR = Path(__file__).resolve().parent / "tinyvla"
@@ -22,41 +18,40 @@ from eval_real_franka import llava_pythia_act_policy
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg):
         self.action_type = model_cfg["action_type"]
         self.camera_keys = list(model_cfg["camera_keys"])
-        self.robot_action_dim_info = get_robot_action_dim_info(model_cfg["env_cfg_type"])
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
 
+        run = policy_checkpoint(model_cfg, __file__)
         self.policy = llava_pythia_act_policy({
-            "model_path": model_cfg["model_path"],
-            "model_base": model_cfg["model_base"],
+            "model_path": str(latest_numbered(run, "checkpoint-*")),
+            "model_base": str(run / "pretrained_vlm"),
             "enable_lora": model_cfg["enable_lora"],
             "conv_mode": model_cfg["conv_mode"],
         })
         self.policy.policy.eval()
 
-        with open(model_cfg["stats_path"], "rb") as f:
+        with open(run / "dataset_stats.pkl", "rb") as f:
             self.stats = pickle.load(f)
 
         self.latest_obs = {}
         self.latest_env_idx_list = []
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
         self.latest_env_idx_list = []
-        for obs in obs_list:
-            env_idx = int(obs["env_idx"])
+        for env_idx, obs in zip(env_ids, obs_list, strict=True):
             self.latest_obs[env_idx] = self._encode_obs(obs)
             self.latest_env_idx_list.append(env_idx)
 
-    def get_action(self):
-        return self.get_action_batch([self.latest_env_idx_list[0]])[0]
-
-    def get_action_batch(self, env_idx_list):
+    def get_action(self, env_ids=None):
+        if env_ids is None:
+            env_ids = self.latest_env_idx_list
         action_dict_list = []
-        for env_idx in env_idx_list:
+        for env_idx in env_ids:
             env_idx = int(env_idx)
             curr_image, robot_state, raw_lang = self.latest_obs[env_idx]
 
@@ -70,11 +65,10 @@ class Model(ModelPolicy):
             )
 
             action_dict_list.append(
-                unpack_robot_state(
+                unpack_action(
                     action_chunk,
                     action_type=self.action_type,
                     robot_action_dim_info=self.robot_action_dim_info,
-                    source_type="obs",
                 )
             )
         return action_dict_list
@@ -92,11 +86,10 @@ class Model(ModelPolicy):
         stacked = np.stack(cam_chws, axis=0).astype(np.float32) / 255.0
         curr_image = torch.from_numpy(stacked).cuda().unsqueeze(0)
 
-        state_vec = pack_robot_state(
+        state_vec = pack_observation(
             obs=obs,
             action_type=self.action_type,
             robot_action_dim_info=self.robot_action_dim_info,
-            source_type="obs",
         ).astype(np.float32)
         state_vec = (state_vec - self.stats["qpos_mean"]) / self.stats["qpos_std"]
         robot_state = torch.from_numpy(state_vec).cuda().unsqueeze(0)

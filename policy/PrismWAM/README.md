@@ -62,44 +62,15 @@ with `PrismWAM/scripts/export_model.py`.
 
 ## Evaluation
 
-The policy reads depth from every camera, which RoboTwin does not render by default: set
-`data_type.depth: true` in `env_cfg/task_config/demo_clean.yml` and `demo_randomized.yml`.
-RoboDojo needs the depth setup in [RoboDojo evaluation](PrismWAM/docs/benchmarks/robodojo.md#evaluate)
-and `PRISMWAM_DEPTH_KEY=approximate_depth`.
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. Set `NUM_ENVS` to select the number of parallel slots.
+
+The benchmark selects the model recipe. Enable depth on all three cameras in the simulator and grant depth access to the policy. Set `depth_scale` to convert the simulator’s depth units to millimetres (1000 for metres, 1 for millimetres).
 
 ```bash
-PRISMWAM_RECIPE=<recipe> bash eval.sh BENCH TASK CHECKPOINT ROBOT joint SEED POLICY_GPU ENV_GPU POLICY_ENV EVAL_ENV
-# Example: RoboTwin
-export PRISMWAM_RECIPE=robotwin
-EVAL_ENV_TYPE=sim bash eval.sh RoboTwin adjust_bottle checkpoints/prismwam/robotwin aloha_agilex joint 0 0 0 prismwam RoboTwin
-# PrismWAM*: the same recipe with checkpoints/prismwam_star/robotwin
-```
-
-`CHECKPOINT` is a model folder: an absolute path, a path relative to this directory, or a name
-under `checkpoints/`. All 50 RoboTwin tasks run through RoboTwin's scheduler, once per scene setting:
-
-```bash
-cd /path/to/RoboTwin
-bash scripts/eval_policy.sh multitask --config env_cfg/eval/all_tasks.yml --policy-name PrismWAM \
-  --ckpt-name "$PWD/XPolicyLab/policy/PrismWAM/checkpoints/prismwam/robotwin" --env-cfg-type aloha_agilex \
-  --policy-conda-env prismwam --eval-env-conda-env RoboTwin --task-config demo_clean \
-  --test-num 100 --instruction-type unseen --seed 0
+cd XPolicyLab/policy/PrismWAM
+EVAL_DEPTH=1 bash eval.sh RoboTwin adjust_bottle checkpoints/prismwam/robotwin aloha_agilex 0 0 0 prismwam RoboTwin
 ```
 
 ## Configuration
 
-| `deploy.yml` key | Meaning |
-| --- | --- |
-| `recipe` | `robotwin` or `robodojo` (required); or `PRISMWAM_RECIPE`. |
-| `model_path` | Model folder; overrides `ckpt_name`; or `PRISMWAM_MODEL`. |
-| `camera_map` | External / left / right wrist cameras; default `cam_head`, `cam_left_wrist`, `cam_right_wrist`. |
-| `depth_key`, `depth_scale` | Depth field and its scale to millimetres (`1` for mm, `1000` for m); or `PRISMWAM_DEPTH_KEY`, `PRISMWAM_DEPTH_SCALE`. |
-| `device`, `dtype` | Default `cuda`, `bfloat16`; or `PRISMWAM_DEVICE`, `PRISMWAM_DTYPE`. |
-| `inference_seed` | Model-noise seed; default `null` reuses `seed`; or `PRISMWAM_INFERENCE_SEED`. |
-
-Denoising steps, the replanning interval and normalization come from the model folder.
-
-## Notes
-
-- Actions are ordered left-arm joints and gripper, then right-arm joints and gripper; dimensions come from XPolicyLab's robot helpers.
-- One server serves one evaluation client, which may batch several environments.
+`model_path` overrides `ckpt_name`. Configure `camera_map`, `depth_key`, `depth_scale`, `device`, `dtype` and `inference_seed` in `deploy.yml`. Denoising steps, replanning interval and normalization come from the model folder.

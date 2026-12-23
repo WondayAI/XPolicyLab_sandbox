@@ -163,13 +163,12 @@ wall-oss-1.0-lite-robodojo/
 └── assets/                # tokenizer and processor files
 ```
 
-`deploy.yml` resolves it in this order: `WALLX_CHECKPOINT` (passed through
-`setup_eval_policy_server.sh`), the `checkpoint_path` key, then
+`deploy.yml` resolves it in this order: `WALLX_CHECKPOINT`, the `checkpoint_path` key, then
 `XPolicyLab.utils.checkpoint_resolver` under `policy/WallX/checkpoints/`.
 
 The refiner settings (`refine_loops: 4`, `refine_step_scale: 0.25`) and the
 keyframe-memory geometry are read from the checkpoint config. At load time the
-server casts everything except the normalisation layers to bf16; one server
+policy casts everything except the normalisation layers to bf16; one server
 process uses about 19 GB of GPU memory with ten environments batched.
 
 ## Training
@@ -258,31 +257,15 @@ published memory annotations, and nothing else.
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `NUM_ENVS` to select the number of parallel slots.
+
 ```bash
 cd XPolicyLab/policy/WallX
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> \
-             <seed> <policy_gpu_id> <env_gpu_id> \
-             <policy_conda_env> <eval_env_conda_env>
-
-# Example
-WALLX_CHECKPOINT=<bench_root>/wall-oss-1.0-lite-robodojo/checkpoint \
-  bash eval.sh RoboDojo swap_blocks wall-oss-1.0-lite-robodojo arx_x5 ee 0 0 0 <policy_conda_env> <eval_env_conda_env>
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
+  <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
 ```
 
-`EVAL_ENV_TYPE=debug` runs the offline wiring check (no simulator); leave it
-unset or set `EVAL_ENV_TYPE=sim` for RoboDojo simulation. For split-machine
-deployment via `setup_eval_policy_server.sh` / `setup_eval_env_client.sh`, follow
-the [Deployment Flow](../../README.md#-deployment-flow).
-
-A full benchmark run uses RoboDojo's own client against one long-lived server:
-start the server once, then point `bash scripts/robodojo.sh client` (single task
-or batch mode) at it. One server on one GPU kept up with six simulator
-processes at `num_envs: 10` in our run; the simulator, not the policy, is the
-bottleneck.
-
-Supported `env_cfg_type`: `arx_x5` (dual arm, EE-pose robot). Supported
-`action_type`: `ee` — the checkpoint predicts native EE poses and gripper states,
-so a `joint` run is rejected at startup.
+Set `WALLX_REPO` to the wall-x checkout and `WALLX_CHECKPOINT` to its exported checkpoint directory. Use `action_type: ee`.
 
 ## Configuration
 
@@ -291,49 +274,16 @@ so a `joint` run is rejected at startup.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `checkpoint_path` | `null` | bundle `checkpoint/` dir; falls back to the resolver |
-| `device` | `cuda:0` | server device |
+| `device` | `cuda:0` | policy device |
 | `norm_key` | `ex_normal` | normaliser set used by the export |
 | `image_resize` | `serving` | `serving` reproduces the two-stage resize the checkpoint was evaluated with; `training` is the single-resize data-pipeline path |
 | `action_chunk_length` | `32` | actions returned per request |
 | `replan_steps` | `16` | actions the simulator executes before the next request |
 | `capacity` / `num_candidates` / `select_stride` | `22` / `16` / `48` | keyframe memory geometry (`null` keeps the checkpoint's value) |
 
-Both the server and the environment-side loop read `action_chunk_length` and
-`replan_steps` from this file, so change them here rather than with launch-time
-overrides.
-
-`eval_batch` is `true`: the simulator runs its environments together (the
-RoboDojo default `num_envs: 10`) and the requests due at a step go to the server
-as one `infer_batch` call. Each environment keeps its own memory state on the
-client, so batching does not mix episodes. With `eval_batch: false` the same
-policy runs one environment at a time.
-
 ## Notes
 
-### Deploy loop
-
-Unlike `demo_policy`, `deploy.py` runs **chunked**: it reads an observation every
-simulator step, sends a request every `replan_steps` steps, and replays the
-returned chunk until the next request.
-
-The memory bookkeeping lives on the client (`memory_client.KFMemClientState`),
-because the selection pass needs the raw pixels of the frames it chooses between
-and the server must not accumulate per-episode video across a parallel
-evaluation. Each request therefore carries `kfmem_client_state_v1`: the frame ids
-retained so far, the selection counters, the CUDA RNG state and the raw head frames
-the server will read. The first request of an episode sends the whole sliding
-window (60 frames) plus `kfmem_history`; its response includes a `ring_plan`, after
-which the client sends only the current frame and, every `select_stride` frames,
-the selection candidates (about 1 frame per request instead of ~77). The server
-recomputes which frames it reads and rejects a request missing any of them, so the
-model inputs are the same as with the full window.
-
-The server answers with the action chunk plus the updated memory state, which the
-client adopts before the next request. Both sides validate causality (memory ids
-strictly older than the current frame), so a mismatch fails loudly instead of
-silently degrading the rollout. Each request's flow noise is drawn from that
-environment's own RNG state, so a batched request gets the same noise it would
-get alone.
+`update_obs` records every head-camera frame. Each active slot has a separate `KFMemClientState` with frame IDs, selection counters and RNG state. `get_action` calls the local model once for all requested slots and returns the first `replan_steps` actions in slot order.
 
 ### Known limitations
 

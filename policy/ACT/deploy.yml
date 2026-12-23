@@ -1,16 +1,9 @@
 # Basic experiment configuration
 policy_name: ACT
-protocol: ws
-host: localhost
-port: null
-bench_name: null
-task_name: null
 ckpt_name: null
-env_cfg_type: null
-action_type: null
+action_type: joint
+checkpoint_seed: 0
 ckpt_setting: null
-seed: 0
-eval_batch: false
 
 # ACT-specific arguments
 kl_weight: 10.0

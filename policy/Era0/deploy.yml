@@ -1,16 +1,7 @@
 policy_name: Era0
-protocol: ws
-host: localhost
-port: null
-bench_name: null
-task_name: null
 ckpt_name: null
-env_cfg_type: arx_x5
 action_type: ee
-seed: null
-gpu_id: null
-eval_batch: true
-request_timeout_s: 120
+checkpoint_seed: 0
 with_absolute: false
 blend_mode: rel_only
 umi_coord_frame: true

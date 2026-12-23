@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action
 import os
 import sys
 from typing import Any
@@ -8,7 +9,6 @@ import numpy as np
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import candidate_checkpoint_roots
-from XPolicyLab.utils.process_data import get_robot_action_dim_info, pack_robot_state, unpack_robot_state
 
 
 BEINGH_ROOT = os.path.join(os.path.dirname(__file__), "Being-H")
@@ -55,13 +55,13 @@ def _resolve_model_path(model_cfg: dict[str, Any]) -> str:
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg: dict[str, Any]):
         self.task_name = model_cfg["task_name"]
         self.action_type = model_cfg.get("action_type", "joint")
         self.default_prompt = model_cfg.get("prompt", self.task_name)
-        self.robot_action_dim_info = (
-            get_robot_action_dim_info(model_cfg["env_cfg_type"]) if model_cfg.get("env_cfg_type") is not None else None
-        )
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self._latest_env_idx_list: list[int] = [0]
         self.observation_window: list[dict[str, Any]] | None = None
 
@@ -103,42 +103,33 @@ class Model(ModelPolicy):
         )
         self.model = self.policy
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
-        self._latest_env_idx_list = [obs.get("env_idx", index) for index, obs in enumerate(obs_list)]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        self._latest_env_idx_list = env_ids
         self.observation_window = [
             encode_obs(obs, self.action_type, self.robot_action_dim_info, self.default_prompt) for obs in obs_list
         ]
 
-    def get_action(self, **kwargs):
-        action_list = self.get_action_batch(env_idx_list=[self._latest_env_idx_list[0]], **kwargs)
-        return action_list[0]
-
-    def get_action_batch(self, env_idx_list=None, **kwargs):
+    def get_action(self, env_ids=None):
         if self.observation_window is None:
-            raise AssertionError("update_obs or update_obs_batch first!")
+            raise AssertionError("update_obs first!")
 
-        env_idx_list = env_idx_list or self._latest_env_idx_list
+        env_ids = self._latest_env_idx_list if env_ids is None else env_ids
         action_list = []
 
-        for batch_index, _ in enumerate(env_idx_list):
+        for env_id in env_ids:
+            batch_index = self._latest_env_idx_list.index(env_id)
             beingh_obs = dict(self.observation_window[batch_index])
             result = self.policy.get_action(beingh_obs)
             packed_actions = decode_action_chunk(result)
 
-            if self.robot_action_dim_info is None:
-                action_list.append(packed_actions)
-            else:
-                action_list.append(
-                    unpack_robot_state(
-                        packed_actions,
-                        self.action_type,
-                        self.robot_action_dim_info,
-                        source_type="obs",
-                    )
+            action_list.append(
+                unpack_action(
+                    packed_actions,
+                    self.action_type,
+                    self.robot_action_dim_info,
                 )
+            )
 
         return action_list
 
@@ -189,7 +180,7 @@ def encode_obs(observation, action_type, robot_action_dim_info, default_prompt):
     right = ensure_hwc_uint8(
         extract_image(observation, ["cam_right_wrist", "right_camera", "right_wrist", "wrist_right"])
     )
-    packed_state = pack_robot_state(observation, action_type, robot_action_dim_info, source_type="obs").astype(np.float32)
+    packed_state = pack_observation(observation, action_type, robot_action_dim_info).astype(np.float32)
     return build_beingh_obs(head, left, right, packed_state, prompt)
 
 
@@ -235,7 +226,6 @@ def extract_image(observation, candidate_names):
 
 def ensure_hwc_uint8(image):
     image = np.asarray(image)
-
 
     if image.ndim != 3:
         raise ValueError(f"Expected image ndim=3, got shape {image.shape}")

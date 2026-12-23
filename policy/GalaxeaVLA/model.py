@@ -1,5 +1,6 @@
 """XPolicyLab adapter for GalaxeaVLA (galaxea_fm), joint control only."""
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action, policy_checkpoint
 import os
 from typing import Any
 
@@ -8,11 +9,6 @@ import numpy as np
 import torch
 
 from XPolicyLab.policy_template import ModelPolicy
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 UPSTREAM_DIR = os.path.join(CURRENT_DIR, "GalaxeaVLA")
@@ -115,6 +111,8 @@ def _standardize_rgb(image, width: int, height: int) -> np.ndarray:
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     ACTION_TYPE = "joint"
     TASK_CONFIG_NAME = "real/g0plus_xpolicylab_finetune"
 
@@ -127,11 +125,9 @@ class Model(ModelPolicy):
         self.env_cfg_type = model_cfg.get("env_cfg_type")
         self.default_prompt = model_cfg.get("prompt") or model_cfg.get("task_name") or "Do your job."
         self.task_config_name = model_cfg.get("task_config_name", self.TASK_CONFIG_NAME)
-        self.ckpt_path = _resolve_ckpt_path(model_cfg["ckpt_path"])
+        self.ckpt_path = _resolve_ckpt_path(str(policy_checkpoint(model_cfg, __file__)))
 
-        self.robot_action_dim_info = (
-            get_robot_action_dim_info(self.env_cfg_type) if self.env_cfg_type is not None else None
-        )
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
 
         cfg = self._compose_config(model_cfg)
         self.image_shape_meta = list(cfg.data.dataset.shape_meta.images)
@@ -222,11 +218,9 @@ class Model(ModelPolicy):
         ckpt_path = _resolve_ckpt_path(ckpt_path)
         return load_checkpoint_for_eval(ckpt_path, model, device="cpu")
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
-        self._latest_env_idx_list = [obs.get("env_idx", idx) for idx, obs in enumerate(obs_list)]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        self._latest_env_idx_list = env_ids
         samples = [self._encode_obs(obs) for obs in obs_list]
         self._sample_batch = self._collate(samples)
 
@@ -242,8 +236,8 @@ class Model(ModelPolicy):
             chw = np.transpose(std, (2, 0, 1))
             images[key] = torch.from_numpy(chw).unsqueeze(0).contiguous()
 
-        packed = pack_robot_state(
-            observation, self.ACTION_TYPE, self.robot_action_dim_info, source_type="obs"
+        packed = pack_observation(
+            observation, self.ACTION_TYPE, self.robot_action_dim_info
         ).astype(np.float32)
         state = {}
         offset = 0
@@ -282,15 +276,12 @@ class Model(ModelPolicy):
             batch, lambda x: x.to(self._device) if isinstance(x, torch.Tensor) else x
         )
 
-    def get_action(self):
-        return self.get_action_batch(env_idx_list=[self._latest_env_idx_list[0]])[0]
-
-    def get_action_batch(self, env_idx_list=None):
+    def get_action(self, env_ids=None):
         from galaxea_fm.utils.pytorch_utils import dict_apply
 
         if self._sample_batch is None:
-            raise AssertionError(self._error_msg("update_obs or update_obs_batch first!"))
-        env_idx_list = env_idx_list if env_idx_list is not None else self._latest_env_idx_list
+            raise AssertionError(self._error_msg("update_obs first!"))
+        env_ids = env_ids if env_ids is not None else self._latest_env_idx_list
 
         with torch.no_grad():
             param_dtype = next(self.policy.parameters()).dtype
@@ -302,11 +293,12 @@ class Model(ModelPolicy):
         action_dict = dict_apply(batch["action"], lambda x: x.cpu().numpy())
 
         result = []
-        for batch_index in range(len(env_idx_list)):
+        for env_id in env_ids:
+            batch_index = self._latest_env_idx_list.index(env_id)
             parts = [action_dict[meta["key"]][batch_index] for meta in self.action_shape_meta]
             flat = np.concatenate(parts, axis=-1).astype(np.float32)
-            steps = unpack_robot_state(
-                flat, self.ACTION_TYPE, self.robot_action_dim_info, source_type="obs"
+            steps = unpack_action(
+                flat, self.ACTION_TYPE, self.robot_action_dim_info
             )
             if isinstance(steps, dict):
                 steps = [steps]

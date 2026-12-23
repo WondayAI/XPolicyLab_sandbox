@@ -1,3 +1,4 @@
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +10,6 @@ from openpi.training import config as _config
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import candidate_checkpoint_roots
-from XPolicyLab.utils.process_data import get_robot_action_dim_info, pack_robot_state, unpack_robot_state
 
 
 _POLICY_DIR = Path(__file__).resolve().parent
@@ -67,6 +67,8 @@ def _resolve_model_root(model_cfg: dict[str, Any]) -> Path:
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg: dict[str, Any]):
         self.action_type = model_cfg.get("action_type", _SUPPORTED_ACTION_TYPE)
         self.env_cfg_type = model_cfg.get("env_cfg_type")
@@ -77,7 +79,7 @@ class Model(ModelPolicy):
                 f"KinRT supports env_cfg_type={_SUPPORTED_ENV_CFG_TYPE!r}, got {self.env_cfg_type!r}."
             )
 
-        self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.action_chunk_size = int(model_cfg.get("action_chunk_size", 50))
         if self.action_chunk_size <= 0:
             raise ValueError("action_chunk_size must be positive.")
@@ -94,39 +96,28 @@ class Model(ModelPolicy):
         norm_stats = _normalize.load(model_root / "assets" / str(repo_id)) if repo_id is not None else None
         return _policy_config.create_trained_policy(config, str(model_root), norm_stats=norm_stats)
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
-        self._latest_env_idx_list = [obs.get("env_idx", index) for index, obs in enumerate(obs_list)]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        self._latest_env_idx_list = env_ids
         self.observation_window = stack_obs(
             [encode_obs(obs, self.action_type, self.robot_action_dim_info) for obs in obs_list]
         )
 
-    def get_action(self):
-        return self.get_action_batch(env_idx_list=[self._latest_env_idx_list[0]])[0]
-
-    def get_action_batch(self, env_idx_list=None):
+    def get_action(self, env_ids=None):
         if self.observation_window is None:
-            raise RuntimeError("Call update_obs or update_obs_batch before requesting an action.")
+            raise RuntimeError("Call update_obs before requesting an action.")
 
-        requested_env_indices = self._latest_env_idx_list if env_idx_list is None else list(env_idx_list)
-        if len(requested_env_indices) != self.observation_window["state"].shape[0]:
-            raise ValueError(
-                "The requested environment count does not match the latest observation batch: "
-                f"{len(requested_env_indices)} != {self.observation_window['state'].shape[0]}."
-            )
-
+        requested_env_indices = self._latest_env_idx_list if env_ids is None else list(env_ids)
         action_batch = []
-        for batch_index in range(len(requested_env_indices)):
+        for env_id in requested_env_indices:
+            batch_index = self._latest_env_idx_list.index(env_id)
             observation = slice_stacked_obs(self.observation_window, batch_index)
             actions = self.policy.infer(observation)["actions"][: self.action_chunk_size]
             action_batch.append(
-                unpack_robot_state(
+                unpack_action(
                     actions,
                     self.action_type,
                     self.robot_action_dim_info,
-                    source_type="obs",
                 )
             )
         return action_batch
@@ -142,7 +133,7 @@ def encode_obs(observation: dict[str, Any], action_type: str, robot_action_dim_i
         for camera_name, candidates in _CAMERA_CANDIDATES.items()
     }
     return {
-        "state": pack_robot_state(observation, action_type, robot_action_dim_info, source_type="obs").astype(np.float32),
+        "state": pack_observation(observation, action_type, robot_action_dim_info).astype(np.float32),
         "images": images,
         "prompt": observation.get("instruction") or observation.get("instructions"),
     }

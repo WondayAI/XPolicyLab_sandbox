@@ -1,4 +1,3 @@
-# XPolicyLab deploy: policy server env=uv; run setup_eval_policy_server.sh with this env.
 #!/usr/bin/env bash
 set -euo pipefail
 

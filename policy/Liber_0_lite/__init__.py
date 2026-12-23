@@ -1,1 +1,1 @@
-"""Liber_0_lite policy."""
+from .model import Model as Policy

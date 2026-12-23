@@ -73,34 +73,13 @@ bash train.sh RoboTwin clean50 aloha_agilex joint 42 0,1,2,3,4,5,6,7
 
 ## Evaluation
 
-Run from a RoboTwin 2.0 checkout whose `XPolicyLab/` contains this adapter. Both scene settings (`demo_clean`, `demo_randomized`) use the same checkpoint, with 100 episodes per task, scene seeds from 100000 and unseen instructions.
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. Set `NUM_ENVS` to select the number of parallel slots.
 
 ```bash
-cd /path/to/RoboTwin/XPolicyLab/policy/PICA_WAM
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
+cd XPolicyLab/policy/PICA_WAM
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
   <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
-
-# Released weights: checkpoints/robotwin.pt (no matching run directory)
-bash download_checkpoint.sh
-EVAL_ENV_TYPE=sim bash eval.sh RoboTwin click_bell robotwin aloha_agilex joint 0 0 0 pica-wam <robotwin_env>
-
-# The training run above
-EVAL_ENV_TYPE=sim bash eval.sh RoboTwin click_bell clean50 aloha_agilex joint 42 0 0 pica-wam <robotwin_env>
-
-# All 50 tasks, once per setting
-cd /path/to/RoboTwin
-for setting in demo_clean demo_randomized; do
-  bash scripts/eval_policy.sh multitask --config env_cfg/eval/all_tasks.yml \
-    --policy-name PICA_WAM --ckpt-name robotwin --bench-name RoboTwin \
-    --env-cfg-type aloha_agilex --policy-conda-env pica-wam \
-    --eval-env-conda-env <robotwin_env> --task-config "$setting" \
-    --test-num 100 --instruction-type unseen --seed 0 --num-workers 1
-done
 ```
-
-Inside a run directory the server loads the `latest` slot of `weights_manifest.json` (else the newest slot) together with the run's own `config.yaml`. Without a run directory it uses `checkpoints/robotwin.pt` and composes the vendored `robotwin_pica` task. Either way, normalization uses `internw0_pica/assets/stats/robotwin.json`, the training statistics.
-
-Keep `--num-workers 1` (the default): the policy keeps per-environment state, and RoboTwin's multi-worker client does not tag `reset` / `get_action` with the environment.
 
 ## Model Assets
 
@@ -133,7 +112,7 @@ Adapter-specific `deploy.yml` keys, resolved from this directory:
 - Inference contract (keep the defaults to match the reported result): `device`, `mixed_precision`, `action_horizon`, `replan_steps`, `num_inference_steps`, `action_hz`, `sigma_shift`, `rand_device`, `tiled`.
 - Other keys: `timing_enabled`, `default_instruction` (used when an observation has no instruction), `allow_dummy_policy`.
 
-`setup_eval_policy_server.sh` environment overrides:
+`eval.sh` environment overrides:
 
 | Variable | Override |
 | --- | --- |

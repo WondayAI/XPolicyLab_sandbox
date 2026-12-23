@@ -13,24 +13,18 @@ class CameraHistory:
         self.action_interval = action_interval
         self._states = {}
 
-    def update(self, image, *, evaluation_id, env_idx):
+    def update(self, image, env_idx):
         # Called exactly once per control step, including the initial observation.
-        key = (evaluation_id, env_idx)
-        if key not in self._states:
-            self._states[key] = deque(maxlen=self.frames * self.action_interval + 1)
-        self._states[key].append(np.asarray(image).copy())
+        if env_idx not in self._states:
+            self._states[env_idx] = deque(maxlen=self.frames * self.action_interval + 1)
+        self._states[env_idx].append(np.asarray(image).copy())
 
-    def frames_for(self, *, evaluation_id, env_idx):
-        images = self._states.get((evaluation_id, env_idx), ())
+    def frames_for(self, env_idx):
+        images = self._states.get(env_idx, ())
         return [
             images[-offset - 1] if len(images) > offset else None
             for offset in range(self.frames * self.action_interval, 0, -self.action_interval)
         ]
 
-    def reset(self, evaluation_id=None):
-        if evaluation_id is None:
-            self._states.clear()
-        else:
-            for key in list(self._states):
-                if key[0] == evaluation_id:
-                    del self._states[key]
+    def reset(self):
+        self._states.clear()

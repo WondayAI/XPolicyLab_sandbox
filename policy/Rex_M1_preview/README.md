@@ -83,17 +83,17 @@ See `INSTALLATION.md` for the complete checkpoint preparation and verification c
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. Set `NUM_ENVS` to select the number of parallel slots.
+
 ```bash
 cd XPolicyLab/policy/Rex_M1_preview
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
   <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
 
 # Example: evaluate the released checkpoint on stack_bowls
-bash eval.sh RoboDojo stack_bowls Rex_M1_preview arx_x5 ee 0 0 0 \
+bash eval.sh RoboDojo stack_bowls Rex_M1_preview arx_x5 0 0 0 \
   <policy_conda_env> <eval_env_conda_env>
 ```
-
-`EVAL_ENV_TYPE=debug` runs the offline wiring check; leave it unset or set it to `sim` for RoboDojo simulation. For split-machine deployment, follow the [Deployment Flow](../../README.md#-deployment-flow).
 
 ## Configuration
 
@@ -120,6 +120,6 @@ for their valuable contributions to the community.
 
 ## Notes
 
-- **One policy server per evaluation.** This adapter keeps a per-environment history buffer keyed on
+- **One policy process per evaluation.** This adapter keeps a per-environment history buffer keyed on
   `obs["env_idx"]` alone, so two concurrent evaluations pointed at the same server would interleave
   their histories without any error being raised.

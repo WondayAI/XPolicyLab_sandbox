@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action, named_observation
 from collections.abc import Mapping
 import importlib
 import json
@@ -13,11 +14,6 @@ import numpy as np
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 
 
 POLICY_ROOT = Path(__file__).resolve().parent
@@ -56,11 +52,11 @@ def observation_to_robotwin(observation: Mapping, layout: dict) -> dict:
             raise ValueError(f"{source_name} must contain decoded uint8 RGB.")
         cameras[target_name] = {"rgb": color}
 
-    joints = np.asarray(pack_robot_state(observation, "joint", layout), dtype=np.float32)
+    joints = np.asarray(pack_observation(observation, "joint", layout), dtype=np.float32)
     action_dim = sum(layout["arm_dim"]) + sum(layout["ee_dim"])
     if joints.shape != (action_dim,) or not np.isfinite(joints).all():
         raise ValueError("Expected a finite dual-arm joint observation.")
-    state = observation["state"]
+    state = named_observation(observation)["state"]
     record = {
         "observation": cameras,
         "joint_action": {"vector": joints},
@@ -81,17 +77,16 @@ def observation_to_robotwin(observation: Mapping, layout: dict) -> dict:
 
 class Model(ModelPolicy):
     """Serve one environment and execute joint actions with continuous grippers."""
+    max_num_envs = 1
 
     def __init__(self, model_cfg):
         super().__init__()
         self.model_cfg = dict(model_cfg)
         if self.model_cfg.get("action_type") != "joint":
             raise ValueError("This policy supports action_type=joint.")
-        if str(self.model_cfg.get("eval_batch", False)).lower() == "true":
-            raise ValueError("Use eval_batch=false and one environment per server.")
         if self.model_cfg.get("env_cfg_type") != "arx_x5":
             raise ValueError("This policy supports env_cfg_type=arx_x5.")
-        self.layout = get_robot_action_dim_info(self.model_cfg["env_cfg_type"])
+        self.layout = policy_dimensions(model_cfg)
         self.action_dim = sum(self.layout["arm_dim"]) + sum(self.layout["ee_dim"])
         if self.layout["arm_dim"] != [6, 6] or self.layout["ee_dim"] != [1, 1]:
             raise ValueError("The configured embodiment has an incompatible layout.")
@@ -120,7 +115,6 @@ class Model(ModelPolicy):
         )
         self._observation = None
         self._instruction = ""
-        self._env_idx = 0
         self.last_prediction = None
         self._case_metadata = None
 
@@ -147,22 +141,17 @@ class Model(ModelPolicy):
             flush=True,
         )
 
-    def update_obs(self, observation):
+    def update_obs(self, obs_list, env_ids=None):
+        observation, = obs_list
         self._observation = observation_to_robotwin(observation, self.layout)
         instruction = observation.get("instruction")
         if not instruction:
             instructions = observation.get("instructions") or []
             instruction = instructions[0] if instructions else ""
         self._instruction = str(instruction)
-        self._env_idx = int(observation.get("env_idx", 0))
         self.model.observe(self._observation)
 
-    def update_obs_batch(self, observations):
-        if len(observations) != 1:
-            raise ValueError("Only one environment is supported per server.")
-        self.update_obs(observations[0])
-
-    def get_action(self):
+    def get_action(self, env_ids=None):
         if self._observation is None:
             raise RuntimeError("Call update_obs before requesting actions.")
         self.last_prediction = None
@@ -177,7 +166,7 @@ class Model(ModelPolicy):
             for name, value in prediction.items()
             if name != "joint14"
         }
-        return unpack_robot_state(actions, "joint", self.layout)
+        return [unpack_action(actions, "joint", self.layout)]
 
     def get_eef_prediction(self):
         if self.last_prediction is None:
@@ -187,14 +176,8 @@ class Model(ModelPolicy):
             for name, value in self.last_prediction.items()
         }
 
-    def get_action_batch(self, env_idx_list=None):
-        if env_idx_list is not None and list(env_idx_list) != [self._env_idx]:
-            raise ValueError("Only the observed environment can request actions.")
-        return [self.get_action()]
-
     def reset(self):
         self.model.reset()
         self._observation = None
         self._instruction = ""
-        self._env_idx = 0
         self.last_prediction = None

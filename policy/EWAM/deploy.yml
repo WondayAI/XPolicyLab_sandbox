@@ -1,22 +1,11 @@
 policy_name: EWAM
-protocol: ws
 # false: one env per sim process (the loop that produced the RoboDojo leaderboard results).
 # true: the sim client runs several envs per process (RoboDojo: sim.scene.num_envs) and
 # get_action_batch runs them in batched forwards (see max_batch_size).
-eval_batch: false
 
-# Server transport: overridden by setup_eval_policy_server.sh per launch.
-port: null
-host: localhost
-
-# Identifiers + per-launch wiring (set via --overrides from the eval scripts).
-bench_name: null
-task_name: null
 ckpt_name: null
-env_cfg_type: null
 action_type: joint
-seed: null
-gpu_id: null
+checkpoint_seed: 0
 
 # --- EWAM-specific keys ---
 # Explicit path to mp_rank_00_model_states.pt (or its directory). null ->

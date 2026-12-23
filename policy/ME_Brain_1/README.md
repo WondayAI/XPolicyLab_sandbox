@@ -4,7 +4,7 @@
 
 本目录包含 Focus-VLWA 模型源码、数据接入、两阶段后训练及 RoboDojo 评测适配器。支持 `env_cfg_type=arx_x5`、`action_type=joint`；其他机器人和动作表示尚未验证。模型源码位于 [`source/`](source/)，来源版本及集成修改见 [SOURCE.md](source/SOURCE.md)。
 
-Shared conventions — argument meanings, checkpoint naming, split-machine deployment, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
+Shared conventions — argument meanings, checkpoint naming, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
 
 ## Installation
 
@@ -69,33 +69,35 @@ bash train.sh RoboDojo frozen arx_x5 joint 0 0,1,2,3 --batch-size 128
 
 ## Evaluation
 
+使用 [RoboSandbox 评测](../../evaluation/MIGRATION.md)。`deploy.yml` 中的 `checkpoint_seed` 用于定位训练目录，启动参数中的 `seed` 控制评测环境，`NUM_ENVS` 控制并行环境数。
+
 推理发布包需要 `model.safetensors`、`model_config.json` 和 `assets/arx_x5_sim/norm_stats.json`；不需要训练用的优化器文件。`deploy.yml` 中的 `model_path` 默认留空，按 `ckpt_name` 查找权重；也可显式设置权重目录，路径不存在时会报错。命令行检查点的绝对路径优先。权重下载地址仍须由提交者提供。
 
-客户端和服务端使用 `head_history`：20 帧完整头部历史，每帧 16 个视觉令牌；当前三路图像各 256 个视觉令牌。客户端逐控制步采集，按环境独立缓存，并在回合开始时重置。默认文本长度 400，预测 50 步动作、执行前 25 步、去噪 10 步。
+策略使用 `head_history`：20 帧完整头部历史，每帧 16 个视觉令牌；当前三路图像各 256 个视觉令牌。策略逐控制步采集，按环境独立缓存，并在回合开始时重置。默认文本长度 400，预测 50 步动作、执行前 25 步、去噪 10 步。
 
 `history_mode`、`max_token_len` 可覆盖模型配置，`FOCUS_VLWA_HISTORY_MODE`、`FOCUS_VLWA_MAX_TOKEN_LEN` 的优先级更高；`FOCUS_VLWA_REPLAN_STEPS` 控制执行长度。`num_inference_steps` 控制去噪步数，`result_dir` 指定输出位置，`asset_id` 默认为 `arx_x5_sim`。离线分词器可通过 `tokenizer_path` 或 `FOCUS_VLWA_TOKENIZER_PATH` 指定。
 
-从本策略目录执行标准十参数入口：
+从本策略目录执行标准九参数入口：
 
 ```bash
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
   <policy_gpu_id> <env_gpu_id> <policy_env_or_uv_path> <eval_env_conda_env>
 
 export CHECKPOINT="$PWD/checkpoints/RoboDojo-frozen-arx_x5-joint-0/10000"
-EVAL_ENV_TYPE=sim bash eval.sh RoboDojo cover_blocks "$CHECKPOINT" arx_x5 joint 0 \
+EVAL_ENV_TYPE=sim bash eval.sh RoboDojo cover_blocks "$CHECKPOINT" arx_x5 0 \
   0 0 uv RoboDojo
 ```
 
 ## Notes
 
-部署循环逐控制步采集历史，因此与通用示例不同。输入图像保持 RGB；服务端解码后模型适配器只调整布局，客户端使用 XPolicyLab 的共享解码函数。
+`EnvManager` 提供已解码的 RGB 图像。策略在每个控制步更新历史，包括动作序列执行期间。
 
 在具有 CUDA、真实模型权重和机器人配置的环境中验证调试闭环：
 
 ```bash
-EVAL_ENV_TYPE=debug bash eval.sh RoboDojo cover_blocks "$CHECKPOINT" arx_x5 joint 0 \
+EVAL_ENV_TYPE=debug bash eval.sh RoboDojo cover_blocks "$CHECKPOINT" arx_x5 0 \
   0 0 uv RoboDojo
-DEBUG_OBS_ENCODED=1 EVAL_ENV_TYPE=debug bash eval.sh RoboDojo cover_blocks "$CHECKPOINT" arx_x5 joint 0 \
+DEBUG_OBS_ENCODED=1 EVAL_ENV_TYPE=debug bash eval.sh RoboDojo cover_blocks "$CHECKPOINT" arx_x5 0 \
   0 0 uv RoboDojo
 ```
 

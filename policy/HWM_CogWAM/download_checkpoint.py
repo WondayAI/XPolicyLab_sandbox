@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Download the assets HWM_CogWAM needs for inference and stage them for
-`setup_eval_policy_server.sh`.
+`eval.sh`.
 
 Three independent downloads, one per environment variable the adapter reads:
 

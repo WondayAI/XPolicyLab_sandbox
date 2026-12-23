@@ -1,23 +1,9 @@
 policy_name: FastWAM
-protocol: ws
-eval_batch: false
 
-# Server transport: overridden by setup_eval_policy_server.sh per launch.
-# Keys are `port` / `host` because XPolicyLab/setup_policy_server.py reads
-# those names (deploy_cfg.get("port") / deploy_cfg.get("host")).
-port: null
-host: localhost
 
-# Identifiers + per-launch wiring (set via --overrides from the eval scripts).
-bench_name: null
-task_name: null
 ckpt_name: null
-env_cfg_type: null
-action_type: null
-action_dim: null
-seed: null
-
-# Policy artefacts: resolved in setup_eval_policy_server.sh from ckpt_name.
+action_type: joint
+checkpoint_seed: 0
 checkpoint_path: null
 dataset_stats_path: null
 

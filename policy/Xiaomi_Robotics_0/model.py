@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, named_observation, action_chunks
 import re
 import sys
 from pathlib import Path
@@ -13,7 +14,6 @@ from transformers import AutoProcessor
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
-from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
 _POLICY_DIR = Path(__file__).resolve().parent
 _XR0_ROOT = _POLICY_DIR / "xiaomi_robotics_0" / "xr0"
@@ -349,12 +349,14 @@ def _targets_to_action_dict(targets: dict[str, np.ndarray], action_type: str) ->
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg: dict[str, Any]):
         self.model_cfg = model_cfg
         self.action_type = model_cfg.get("action_type", "ee")
         self.default_prompt = model_cfg.get("default_prompt", model_cfg.get("task_name", "Perform the task."))
         self.env_cfg_type = model_cfg["env_cfg_type"]
-        self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
 
         checkpoint_tag = model_cfg.get("checkpoint_tag", "last")
@@ -451,22 +453,18 @@ class Model(ModelPolicy):
             action_list.append(_targets_to_action_dict(targets, self.action_type))
         return action_list
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
-        self._latest_env_idx_list = [obs.get("env_idx", index) for index, obs in enumerate(obs_list)]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        obs_list = [named_observation(obs) for obs in obs_list]
+        self._latest_env_idx_list = env_ids
         self._obs_list = [self._encode_observation(obs) for obs in obs_list]
 
-    def get_action(self, **kwargs):
+    def get_action(self, env_ids=None):
         if not self._obs_list:
-            raise AssertionError("update_obs or update_obs_batch first!")
-        return self._predict_action_chunk(self._obs_list[0])
-
-    def get_action_batch(self, env_idx_list=None, **kwargs):
-        if not self._obs_list:
-            raise AssertionError("update_obs or update_obs_batch first!")
-        return [self._predict_action_chunk(encoded_obs) for encoded_obs in self._obs_list]
+            raise AssertionError("update_obs first!")
+        ids = self._latest_env_idx_list if env_ids is None else env_ids
+        selected = [self._obs_list[self._latest_env_idx_list.index(i)] for i in ids]
+        return action_chunks([self._predict_action_chunk(encoded_obs) for encoded_obs in selected])
 
     def reset(self):
         self._obs_list = []

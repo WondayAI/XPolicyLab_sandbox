@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action
 import os
 import json
 import sys
@@ -14,11 +15,6 @@ import yaml
 from PIL import Image
 
 from XPolicyLab.policy_template import ModelPolicy
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 
 
 _CUR_DIR = Path(__file__).resolve().parent
@@ -76,6 +72,7 @@ def _extract_camera(observation: dict[str, Any], camera_names: list[str]) -> np.
 
 class Model(ModelPolicy):
     """XPolicyLab adapter for the 14-D Dexora/RDT-1B policy."""
+    max_num_envs = None
 
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
@@ -100,7 +97,7 @@ class Model(ModelPolicy):
         self._configure_hf_cache()
 
         self.env_cfg_type = self.model_cfg.get("env_cfg_type")
-        self.robot_action_dim_info = self._resolve_robot_action_dim_info()
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.action_dim = sum(self.robot_action_dim_info["arm_dim"]) + sum(
             self.robot_action_dim_info["ee_dim"]
         )
@@ -176,25 +173,6 @@ class Model(ModelPolicy):
         if device_arg == "auto":
             return torch.device("cuda" if torch.cuda.is_available() else "cpu")
         return torch.device(device_arg)
-
-    def _resolve_robot_action_dim_info(self) -> dict[str, list[int]]:
-        explicit = self.model_cfg.get("robot_action_dim_info")
-        if isinstance(explicit, dict):
-            return {
-                "arm_dim": [int(x) for x in explicit["arm_dim"]],
-                "ee_dim": [int(x) for x in explicit["ee_dim"]],
-            }
-        if self.env_cfg_type:
-            try:
-                return get_robot_action_dim_info(self.env_cfg_type)
-            except Exception as exc:
-                if not bool(self.model_cfg.get("allow_default_robot_dims", True)):
-                    raise
-                print(
-                    f"[Dexora_1B][WARN] failed to load env_cfg_type={self.env_cfg_type!r}: {exc}; "
-                    "falling back to dual-arm 6+1 / 6+1 dims."
-                )
-        return {"arm_dim": [6, 6], "ee_dim": [1, 1]}
 
     def _resolve_config_path(self) -> Path:
         return _optional_path(
@@ -350,23 +328,19 @@ class Model(ModelPolicy):
         if instruction in (None, ""):
             instruction = self.default_prompt
 
-        state = pack_robot_state(
+        state = pack_observation(
             observation,
             self.action_type,
             self.robot_action_dim_info,
-            source_type="obs",
         ).astype(np.float32)
         if self.stats is not None:
             state = (state - self.stats["state"]["min"]) / self.stats["state"]["scale"]
         return {"images": images, "state": state, "prompt": str(instruction)}
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
         self._latest_env_idx_list = []
-        for fallback_idx, obs in enumerate(obs_list):
-            env_idx = int(obs.get("env_idx", fallback_idx))
+        for env_idx, obs in zip(env_ids, obs_list, strict=True):
             self._latest_env_idx_list.append(env_idx)
             window = self._obs_windows.setdefault(env_idx, deque(maxlen=self.img_history_size))
             window.append(self._convert_obs(obs))
@@ -439,19 +413,15 @@ class Model(ModelPolicy):
             ).astype(np.float32)
         return actions_np
 
-    def get_action(self):
-        return self.get_action_batch(env_idx_list=[self._latest_env_idx_list[0]])[0]
-
-    def get_action_batch(self, env_idx_list=None):
-        env_idx_list = env_idx_list or self._latest_env_idx_list
+    def get_action(self, env_ids=None):
+        env_ids = self._latest_env_idx_list if env_ids is None else env_ids
         return [
-            unpack_robot_state(
+            unpack_action(
                 self._infer_chunk(int(env_idx)),
                 self.action_type,
                 self.robot_action_dim_info,
-                source_type="obs",
             )
-            for env_idx in env_idx_list
+            for env_idx in env_ids
         ]
 
     def reset(self):

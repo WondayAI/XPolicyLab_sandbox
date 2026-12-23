@@ -73,24 +73,25 @@ Checkpoints land in `checkpoints/<bench_name>-<ckpt_name>-<env_cfg_type>-<action
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. Set `NUM_ENVS` to select the number of parallel slots.
+
 ```bash
 cd XPolicyLab/policy/StarVLA
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
   <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
 
 # Example: evaluate a trained stack_bowls checkpoint
-bash eval.sh RoboDojo stack_bowls RoboDojo-stack_bowls-arx_x5-joint-0 arx_x5 joint 0 0 0 <policy_conda_env> <eval_env_conda_env>
+bash eval.sh RoboDojo stack_bowls RoboDojo-stack_bowls-arx_x5-joint-0 arx_x5 0 0 0 <policy_conda_env> <eval_env_conda_env>
 ```
 
-`EVAL_ENV_TYPE=debug` runs the offline wiring check (no simulator); leave it unset or set `EVAL_ENV_TYPE=sim` for RoboDojo simulation. For split-machine deployment via `setup_eval_policy_server.sh` / `setup_eval_env_client.sh`, follow the [Deployment Flow](../../README.md#-deployment-flow).
+
 
 ### Released Hugging Face RoboDojo checkpoints
 
 Release-specific launchers, checkpoint preparation, simulator preflights, and
-their reproducibility tests are kept together under `scripts/`. The root-level
-`setup_eval_*` files remain the fixed XPolicyLab policy entry points.
+their reproducibility tests are kept together under `scripts/`.
 
-Use the dedicated entry point for the released QwenOFT, QwenGR00T, and QwenPI_v3 checkpoints. It pins the exact Hugging Face revision, preserves the complete run-directory layout, verifies the weight and normalization SHA256 values, and starts the vendored StarVLA server with the published RoboDojo runtime contract:
+Use the dedicated entry point for the released QwenOFT, QwenGR00T, and QwenPI_v3 checkpoints. It pins the exact Hugging Face revision, preserves the complete run-directory layout, verifies the weight and normalization SHA256 values, and loads the vendored model in the policy process:
 
 ```bash
 # From a current RoboDojo checkout, install its official benchmark assets once.
@@ -99,11 +100,11 @@ bash scripts/init_assets.sh
 cd XPolicyLab/policy/StarVLA
 
 # Exact seed-0 commands used for the 10-layout checks reported below.
-STARVLA_ROBODOJO_NUM_ENVS=1 bash scripts/eval_hf_robodojo.sh oft build_tower 0 0 1 \
+NUM_ENVS=1 bash scripts/eval_hf_robodojo.sh oft build_tower 0 0 1 \
   <starvla_env> <robodojo_sim_env> 10
-STARVLA_ROBODOJO_NUM_ENVS=5 bash scripts/eval_hf_robodojo.sh groot build_tower 0 0 1 \
+NUM_ENVS=5 bash scripts/eval_hf_robodojo.sh groot build_tower 0 0 1 \
   <starvla_env> <robodojo_sim_env> 10
-STARVLA_ROBODOJO_NUM_ENVS=5 bash scripts/eval_hf_robodojo.sh pi_v3 build_tower 0 0 1 \
+NUM_ENVS=5 bash scripts/eval_hf_robodojo.sh pi_v3 build_tower 0 0 1 \
   <starvla_env> <robodojo_sim_env> 10
 
 # Use `native` for the task's official episode count instead of a quick check.
@@ -127,25 +128,6 @@ On 2026-08-09, we ran the three seed-0 commands above on RoboDojo `36bfcb7c` and
 | QwenPI_v3 | 5 | 5/10 | 57.00 | 0 |
 
 With the same pinned PI-v3 snapshot, seed, layouts, data contract, and simulator, the legacy all-cross-attention forward produced 0/10 successes and score 0; the canonical interleaved forward produced 5/10 and score 57. QwenOFT and QwenGR00T do not execute the PI-v3 action-head path and were not changed by that correction.
-
-The 10-episode command is a quick contract check rather than a replacement for the official 50-episode protocol. Near-zero success together with visibly abnormal arm motion should not be accepted as a small-sample fluctuation: inspect the server handshake and first state-contract log described below.
-
-Do **not** start `deployment/model_server/server_policy.py` from a separate or unpinned upstream StarVLA checkout. `scripts/eval_hf_robodojo.sh` starts the XPolicyLab vendored server itself. The adapter requires the server handshake to confirm all of the following before the simulator can move the robot:
-
-- images are RGB;
-- the input is raw 14D ARX X5 state and the server applies the checkpoint's q99 training transform exactly once;
-- the server returns unnormalized 14D absolute-joint actions;
-- the predicted horizon is 50 and RoboDojo replans after executing 16 actions.
-
-For the pinned RoboDojo PI-v3 release, the dedicated entry point also requires the server handshake to advertise the canonical interleaved forward from upstream StarVLA fix [`c521dec`](https://github.com/starVLA/starVLA/commit/c521decb7441c7dfea282c61dc758456bcffbb8f). The requirement comes from the release manifest rather than the framework name, because older PI-v3 checkpoints may intentionally require the legacy forward. An incompatible runtime stops before opening the simulator instead of loading the weights successfully and emitting invalid actions.
-
-The RGB setting is based on inspection of the actual three-camera LeRobot v2.1 MP4s used by these runs, decoded through the training backend: the stored frames have natural colors. No RGB/BGR swap is needed for any of the three released checkpoints. The first state-bearing request is logged with both raw and normalized values; a missing or incompatible normalization contract now fails before evaluation instead of producing abnormal arm motion.
-
-The dedicated entry point also launches RoboDojo with renderer multi-GPU disabled and an explicit physical simulator device. It defaults to one Isaac environment and runs the requested episodes sequentially as the safest portable 10-layout contract check. The archived author-side PI-v3 reference run used `eval_batch: true` with five parallel environments; reproduce that batching with `STARVLA_ROBODOJO_NUM_ENVS=5` while keeping the requested episode count unchanged. `EVAL_NUM=10` still means ten layouts, processed as two batches of five. The checked-in `deploy.yml` enables the batch-capable adapter, so both one-env and five-env commands use the same model contract. A small launcher shim disables argparse option abbreviation so current RoboDojo does not mistake AppLauncher's `--device cuda:N` for its integer `--device_id`. Set `STARVLA_ROBODOJO_KIT_ARGS` only if the local Isaac setup needs additional Kit arguments. If Isaac Sim prompts for its EULA, accept it according to your organization's process and then set `OMNI_KIT_ACCEPT_EULA=YES` for non-interactive runs.
-
-Before loading the checkpoint, the entry point verifies that RoboDojo's official robot, object, material, and evaluation-layout assets are present; a fresh checkout should install them with `bash scripts/init_assets.sh`. A path-based RoboDojo environment is also checked for the host OpenGL/GLU libraries required by Isaac Sim. Install compatible system runtime packages if that check fails; do not use arbitrary copied shared libraries. A run is valid only after the log reaches `Simulation App Startup Complete` and begins task episodes. `VK_ERROR_DEVICE_LOST`, exit 139, or an NVIDIA Xid before that point is a simulator/GPU failure rather than a zero-score episode; move the run to a healthy GPU (or have the cluster administrator recover the device) and rerun it.
-
-The policy environment argument may be a Conda environment name, a venv directory, a uv project containing `.venv`, or a Python executable. The RoboDojo environment argument may be a Conda environment name or its absolute environment-prefix path; use the prefix path when `conda` is not initialized in non-interactive shells. The pinned release manifest is [`scripts/hf_robodojo_checkpoints.json`](scripts/hf_robodojo_checkpoints.json). Set `STARVLA_HF_ROOT` to place the downloads on a shared filesystem. `STARVLA_HF_LOCAL_FILES_ONLY=1` disables network access. For a pre-materialized directory, set `STARVLA_HF_VERIFY_ONLY=1`. All three releases reference `Qwen/Qwen3-VL-4B-Instruct`; offline installations can set `STARVLA_BASE_VLM=/local/Qwen3-VL-4B-Instruct` without editing the pinned YAML. `STARVLA_HF_SKIP_WEIGHT_HASH=1` skips the full weight hash after checking file size, but should only be used after a successful verified download. The dedicated entry point is single-process and clears inherited torchrun/MPI rank variables before starting either side; otherwise a cluster login shell carrying, for example, `WORLD_SIZE=6` can make PI-v3 wait for five nonexistent evaluation ranks. Policy startup also defaults `OMP_NUM_THREADS` and `MKL_NUM_THREADS` to `STARVLA_CPU_THREADS=8`; this avoids oversubscribing high-core-count cluster nodes while still respecting either BLAS variable when it is already set.
 
 ## Configuration
 

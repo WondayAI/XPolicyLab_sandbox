@@ -64,13 +64,13 @@ python -m pip check
 
 PYTHONPATH="${XPL_ROOT}:${XPL_ROOT}/..${PYTHONPATH:+:${PYTHONPATH}}" python - <<'PY'
 import torch
-from XPolicyLab.policy.Simate_beta.model import Model
-from XPolicyLab.client_server.ws.model_server import PolicyServer
+from XPolicyLab.policy.Simate_beta import Policy
+from XPolicyLab.policy.Simate_beta.deploy import eval_one_episode
 
 torch_series = tuple(int(part) for part in torch.__version__.split(".")[:2])
 if torch_series not in {(2, 6), (2, 7), (2, 8)} or torch.version.cuda is None:
     raise SystemExit("Use a CUDA build of PyTorch 2.6, 2.7 or 2.8 in the selected environment.")
 print(f"[Simate_beta] PyTorch {torch.__version__}; CUDA {torch.version.cuda}")
-print("[Simate_beta] Model and WebSocket server imports passed.")
+print("[Simate_beta] Policy and episode loop imports passed.")
 PY
 echo "[Simate_beta] Installation complete. Activate with: conda activate ${POLICY_ENV}"

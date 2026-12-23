@@ -53,8 +53,10 @@ Add `--dry-run` to check resources and configuration. The original schedule uses
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. Set `NUM_ENVS` to select the number of parallel slots.
+
 ```bash
-bash eval.sh RoboTwin adjust_bottle phoenix-robotwin-35k arx_x5 joint 0 \
+bash eval.sh RoboTwin adjust_bottle phoenix-robotwin-35k arx_x5 0 \
   0 0 mwa-phoenix robotwin
 ```
 

@@ -1,3 +1,4 @@
+from XPolicyLab.utils.policy_io import policy_dimensions, named_observation, action_chunks
 import time
 from pathlib import Path
 
@@ -5,7 +6,6 @@ import numpy as np
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
-from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
 _POLICY_DIR = Path(__file__).resolve().parent
 
@@ -38,6 +38,8 @@ def _import_runtime():
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg):
         super().__init__()
         self.model_cfg = dict(model_cfg)
@@ -48,7 +50,7 @@ class Model(ModelPolicy):
         if self.env_cfg_type not in SUPPORTED_ENV_CFG_TYPES:
             raise ValueError(f"SimpleMemVLA supports env_cfg_type={SUPPORTED_ENV_CFG_TYPES}, got {self.env_cfg_type!r}")
 
-        dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        dim_info = policy_dimensions(model_cfg)
         arm_dim, ee_dim = list(dim_info["arm_dim"]), list(dim_info["ee_dim"])
         if len(arm_dim) != 2 or len(ee_dim) != 2:
             raise ValueError(f"SimpleMemVLA needs a dual-arm robot, got {dim_info}")
@@ -94,7 +96,7 @@ class Model(ModelPolicy):
         self._policies = {}
         self._instruction = {}
         self._state = {}
-        self._seed_base = int(self.model_cfg.get("seed") or 0)
+        self._seed_base = int(self.model_cfg.get("inference_seed") or 0)
         self._episodes_seen = 0
 
         if bool(self.model_cfg.get("warmup", True)):
@@ -149,19 +151,18 @@ class Model(ModelPolicy):
             raise KeyError("obs carries no instruction")
         return str(text).strip()
 
-    def _ingest(self, obs):
-        env_idx = int(obs.get("env_idx", 0))
+    def _ingest(self, obs, env_idx):
         policy = self._policy(env_idx)
         policy.observe({key: self._frame(obs, key) for key in policy.image_keys})
         self._state[env_idx] = self._state_vec(obs)
         self._instruction[env_idx] = self._instruction_text(obs)
 
-    def update_obs(self, obs):
-        self._ingest(obs)
-
-    def update_obs_batch(self, obs_list):
-        for obs in obs_list:
-            self._ingest(obs)
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        obs_list = [named_observation(obs) for obs in obs_list]
+        self._order = env_ids
+        for env_idx, obs in zip(env_ids, obs_list, strict=True):
+            self._ingest(obs, env_idx)
 
     def _predict(self, env_idx):
         if env_idx not in self._state:
@@ -178,13 +179,10 @@ class Model(ModelPolicy):
             })
         return chunk
 
-    def get_action(self):
-        return self._predict(0)
-
-    def get_action_batch(self, env_idx_list=None):
-        if env_idx_list is None:
-            env_idx_list = sorted(self._state)
-        return [self._predict(int(env_idx)) for env_idx in env_idx_list]
+    def get_action(self, env_ids=None):
+        if env_ids is None:
+            env_ids = self._order
+        return action_chunks([self._predict(int(env_idx)) for env_idx in env_ids])
 
     def reset(self):
         for policy in self._policies.values():

@@ -46,6 +46,7 @@ slots, so joint targets cannot be recovered from the model output.
 
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import named_observation, action_chunks
 import os
 from collections import deque
 import sys
@@ -193,6 +194,8 @@ def _ee_pose_mibot_to_sim(
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg: dict[str, Any]):
         self.model_cfg = model_cfg
         self.action_type = model_cfg.get("action_type", "ee")
@@ -250,7 +253,7 @@ class Model(ModelPolicy):
 
         # Internal state
         self._encoded_obs_list: list[dict[str, Any]] = []
-        # Per-env ring buffers, keyed by obs["env_idx"].
+        # Per-env ring buffers, keyed by the original slot ID.
         self._hist_by_env: dict[Any, deque] = {}
 
         print(
@@ -453,7 +456,7 @@ class Model(ModelPolicy):
         n = min(self.history_frames, last // self.history_stride)
         return [buf[last - self.history_stride * k] for k in range(n, 0, -1)]
 
-    def _encode_observation(self, obs: dict[str, Any]) -> dict[str, Any]:
+    def _encode_observation(self, obs: dict[str, Any], env_key) -> dict[str, Any]:
         """Encode a single XPolicyLab obs into the model's input representation.
 
         Returns the tokenized payload plus the absolute current pose needed to
@@ -534,7 +537,6 @@ class Model(ModelPolicy):
         # model through batch["state"] -> DiT state_projector instead.
         n_hist = 0
         if self.history_frames:
-            env_key = obs.get("env_idx", obs.get("env_id", 0))
             self._push_history(env_key, head_img)
             hist_images = self._history_for(env_key)
             n_hist = len(hist_images)
@@ -775,25 +777,19 @@ class Model(ModelPolicy):
     # ModelPolicy interface
     # ------------------------------------------------------------------
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        obs_list = [named_observation(obs) for obs in obs_list]
+        self._encoded_obs_list = {i: self._encode_observation(obs, i)
+                                  for i, obs in zip(env_ids, obs_list, strict=True)}
 
-    def update_obs_batch(self, obs_list):
-        self._encoded_obs_list = [self._encode_observation(obs) for obs in obs_list]
-
-    def get_action(self, **kwargs):
+    def get_action(self, env_ids=None):
         if not self._encoded_obs_list:
             raise AssertionError(
                 "[Rex_M1_preview] Call update_obs before get_action."
             )
-        return self._predict_action_chunks(self._encoded_obs_list[:1])[0]
-
-    def get_action_batch(self, env_idx_list=None, **kwargs):
-        if not self._encoded_obs_list:
-            raise AssertionError(
-                "[Rex_M1_preview] Call update_obs_batch before get_action_batch."
-            )
-        return self._predict_action_chunks(self._encoded_obs_list)
+        ids = list(self._encoded_obs_list) if env_ids is None else env_ids
+        return action_chunks(self._predict_action_chunks([self._encoded_obs_list[i] for i in ids]))
 
     def _predict_action_chunks(
         self, encoded_obs_list: list[dict[str, Any]]

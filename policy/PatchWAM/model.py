@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -10,11 +12,6 @@ import numpy as np
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 
 
 POLICY_DIR = Path(__file__).resolve().parent
@@ -47,13 +44,15 @@ def _rgb(image: Any) -> np.ndarray:
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         self.action_type = self.model_cfg.get("action_type") or "joint"
         if self.action_type != "joint":
             raise ValueError(f"PatchWAM C2R supports action_type='joint', got {self.action_type!r}")
         self.env_cfg_type = self.model_cfg["env_cfg_type"]
-        self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.replan_steps = int(self.model_cfg.get("replan_steps") or 16)
         self.default_instruction = str(self.model_cfg.get("default_instruction") or "follow the instruction")
         self.allow_dummy_policy = _is_true(self.model_cfg.get("allow_dummy_policy", False))
@@ -79,6 +78,9 @@ class Model(ModelPolicy):
                 raise FileNotFoundError(f"No step_*.pt found under {checkpoint}")
             checkpoint = candidates[-1]
 
+        for key, var in (("flux2_model_path", "PATCHWAM_FLUX2_MODEL"), ("ae_model_path", "PATCHWAM_AE_MODEL")):
+            if var in os.environ:
+                self.model_cfg[key] = os.environ[var]
         required = {
             "flux2_model_path": self.model_cfg.get("flux2_model_path"),
             "ae_model_path": self.model_cfg.get("ae_model_path"),
@@ -102,12 +104,10 @@ class Model(ModelPolicy):
 
     def _encode_obs(self, obs: dict) -> dict:
         vision = obs["vision"]
-        packed = pack_robot_state(
+        packed = pack_observation(
             obs,
             self.action_type,
             self.robot_action_dim_info,
-            source_type="obs",
-            state_type="state",
         ).astype(np.float32)
         return {
             "observation": {
@@ -118,19 +118,14 @@ class Model(ModelPolicy):
             "joint_action": {"vector": packed},
         }
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
-        if isinstance(obs_list, dict):
-            obs_list = [obs_list]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
         if not obs_list:
-            raise ValueError("update_obs_batch received no observations")
+            raise ValueError("update_obs received no observations")
         self._obs = {}
         self._instructions = {}
         self._order = []
-        for index, obs in enumerate(obs_list):
-            env_idx = int(obs.get("env_idx", index))
+        for env_idx, obs in zip(env_ids, obs_list, strict=True):
             self._obs[env_idx] = self._encode_obs(obs)
             self._instructions[env_idx] = _instruction(obs, self.default_instruction)
             self._order.append(env_idx)
@@ -138,7 +133,7 @@ class Model(ModelPolicy):
     def _zero_actions(self) -> list[dict]:
         dim = sum(self.robot_action_dim_info["arm_dim"]) + sum(self.robot_action_dim_info["ee_dim"])
         chunk = np.zeros((self.replan_steps, dim), dtype=np.float32)
-        return unpack_robot_state(chunk, self.action_type, self.robot_action_dim_info, source_type="obs")
+        return unpack_action(chunk, self.action_type, self.robot_action_dim_info)
 
     def _infer(self, env_idx: int) -> list[dict]:
         if self.allow_dummy_policy:
@@ -146,15 +141,11 @@ class Model(ModelPolicy):
         if env_idx not in self._obs:
             raise ValueError("No observation available; call update_obs first")
         action = self.policy.infer(self._obs[env_idx], self._instructions[env_idx])
-        return unpack_robot_state(action, self.action_type, self.robot_action_dim_info, source_type="obs")
+        return unpack_action(action, self.action_type, self.robot_action_dim_info)
 
-    def get_action(self):
-        env_idx = self._order[0] if self._order else 0
-        return self._infer(env_idx)
-
-    def get_action_batch(self, env_idx_list=None):
-        env_idx_list = self._order if env_idx_list is None else [int(i) for i in env_idx_list]
-        return [self._infer(env_idx) for env_idx in env_idx_list]
+    def get_action(self, env_ids=None):
+        env_ids = self._order if env_ids is None else [int(i) for i in env_ids]
+        return [self._infer(env_idx) for env_idx in env_ids]
 
     def reset(self):
         self._obs = {}

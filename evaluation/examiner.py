@@ -73,6 +73,21 @@ def make_environment(args):
         class DebugEnv(DemoSourceRobotEnv):
             """Label the SDK's synthetic two-arm fixture with the requested test case."""
 
+            def capabilities(self):
+                return {**super().capabilities(), "supports_depth": True}
+
+            def _make_obs(self, idx):
+                import numpy as np
+
+                obs = super()._make_obs(idx)
+                vision = obs["vision"]
+                for side in ("left", "right"):
+                    vision[f"cam_{side}_wrist"] = vision["cam_head"].copy()
+                if getattr(args, "depth", False):
+                    for camera in vision.values():
+                        camera["depth"] = np.ones((24, 24), dtype=np.float32)
+                return obs
+
             def _build_task_spec(self, task_name, env_cfg_type=None):
                 env_cfg_type = _robot_key(env_cfg_type or "")
                 if env_cfg_type not in ("arx_x5", "aloha_agilex"):
@@ -80,6 +95,9 @@ def make_environment(args):
                 spec = super()._build_task_spec("align_blocks", env_cfg_type)
                 spec.update(bench_name=args.benchmark, task_name=task_name,
                             env_cfg_type=env_cfg_type, instruction=f"Execute {task_name}")
+                cameras = spec["metadata"]["camera_spec"]
+                for side in ("left", "right"):
+                    cameras[f"cam_{side}_wrist"] = {**cameras["cam_head"], "mount_link": f"{side}_wrist"}
                 return spec
 
         return DebugEnv()
@@ -232,8 +250,8 @@ def _expected_model_env(metadata):
         _worker_env.reset(token)
 
 
-def _run_grant(env, reset, run, number, timeout):
-    auth = issue_token(env, ttl_s=timeout)
+def _run_grant(env, reset, run, number, timeout, sensors):
+    auth = issue_token(env, ttl_s=timeout, sensors=sensors)
     try:
         payload = asdict(auth)
         if reset["seeds"]:
@@ -323,7 +341,7 @@ def _evaluate_trials(env, args, session, stop, provider=None):
             limits = reset["max_steps_per_env"]
             if len(limits) != count or any(type(limit) is not int or limit < 1 for limit in limits):
                 raise RuntimeError("Invalid evaluation limits for the reset batch")
-            ack = _run_grant(env, reset, run, trials.rounds + 1, args.timeout_s)
+            ack = _run_grant(env, reset, run, trials.rounds + 1, args.timeout_s, {"depth": getattr(args, "depth", False)})
             if stop is not None:
                 stop()
             if ack is False:
@@ -381,6 +399,7 @@ def examine(url, token, args, *, stop=None, provider=None):
         encoding = "jpeg" if encoded else "raw"
         session = env.create_session(
             tasks=args.task, env_cfg_type=args.robot,
+            sensors={"depth": getattr(args, "depth", False)},
             num_envs=args.num_envs, max_steps=args.max_steps, image_encoding=encoding,
             # Restricted SDK grants require fixed-length episodes so policy
             # code cannot infer success from an early termination signal.
@@ -411,6 +430,7 @@ def main(*, launch=False):
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--num-envs", type=int)
     parser.add_argument("--max-steps", type=int)
+    parser.add_argument("--depth", action="store_true", help="Capture and grant camera depth to the policy")
     counts = parser.add_mutually_exclusive_group()
     counts.add_argument("--episodes", type=int, help="Number of rounds per requested slot")
     counts.add_argument("--eval-num", type=int, help="Total RoboDojo trials, capped by the native task limit")
