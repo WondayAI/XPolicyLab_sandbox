@@ -133,8 +133,4 @@ Codex_Harness/
 └── install.sh         installs the Python packages and checks for Codex
 ```
 
-The policy imports the SDK only through [`XPolicyLab.sandbox_api`](../../sandbox_api.py) and reaches the environment only through `EnvManager`. Run its tests from the repository root. They use a scripted Codex and need no login or simulator.
-
-```bash
-python -m unittest discover -s tests -p 'test_codex_harness.py' -v
-```
+The policy imports the SDK only through [`XPolicyLab.sandbox_api`](../../sandbox_api.py) and reaches the environment only through `EnvManager`.
