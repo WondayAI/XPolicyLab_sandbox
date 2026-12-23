@@ -65,7 +65,7 @@ ROBODOJO_ROOT=/path/to/RoboDojo EVAL_NUM=1 EVAL_TIMEOUT_S=7200 \
 
 - **Time.** `time_limit_s` in `deploy.yml` limits Codex's own time per episode. `EVAL_TIMEOUT_S` limits the whole round, simulation included, and stops the evaluation when it is exceeded. Keep it well above `time_limit_s`.
 - **Early finish.** The examiner scores an episode only after its whole step budget. When Codex calls `finish`, stops or runs out of time, the robot holds still for the remaining steps. The grippers keep their last targets.
-- **Failures.** When Codex itself fails, for example at a rate limit, the policy exits with an error and the evaluation stops. Such an episode is not scored.
+- **Failures.** Codex repeats a failed model request a few times. When it gives up, which at a rate limit it does at once, the policy asks it to go on with the same conversation, `retries` times and `retry_wait_s` seconds apart. After that, or when the time runs out while the model does not answer, the policy exits with an error and the evaluation stops. Such an episode is not scored.
 - **Slots.** Leave `NUM_ENVS` unset or set it to 1.
 
 ## Tools
@@ -95,9 +95,9 @@ Codex sees nothing else: no score, success flag, seed or simulator state.
 | `subscription` | `auth_file`, by default the login of `codex login` | `codex login` |
 | `api_key` | `api_base`, a Responses API, and `api_key_env`, the variable that holds the key | `export OPENAI_API_KEY=...` |
 
-With both, the model has to be one that `codex debug models` lists. The key is only read from the environment. It is in no command line, file or record. Each episode starts a fresh Codex with a private home, so your own skills, MCP servers and settings do not affect it. [codex_config.toml](codex_config.toml) switches off Codex's shell, web search and other tools.
+With both, the model has to be one that `codex debug models` lists. The key is only read from the environment. It is in no command line, file or record. Each episode starts a fresh Codex with a private home, so your own skills, MCP servers and settings do not affect it. [codex_config.toml](codex_config.toml) switches off Codex's shell, web search and other tools, the plugins of the login's account and usage reports.
 
-**What the model reads.** Only this policy's instructions (`INSTRUCTIONS` in [tools.py](tools.py)), the five tools, the environment's task and the tool results. Codex's own system prompt is replaced. Its notes about its sandbox, directory and date are switched off, and so is the summary it would write when a conversation gets long. A conversation that outgrows the model's context window therefore ends in a Codex failure. This was checked on the requests that Codex 0.178.0 sends. Check them again after an update of Codex, because a new version may add texts.
+**What the model reads.** Only this policy's instructions (`INSTRUCTIONS` in [tools.py](tools.py)), the five tools, the environment's task and the tool results. Codex's own system prompt is replaced. Its notes about its sandbox, directory and date are switched off, and so is the summary it would write when a conversation gets long. A conversation that outgrows the model's context window therefore ends the turn, and the episode is scored as it stands. This was checked on the requests that Codex 0.178.0 sends. Check them again after an update of Codex, because a new version may add texts.
 
 ## Configuration
 

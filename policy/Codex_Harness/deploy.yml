@@ -24,6 +24,10 @@ codex_config: codex_config.toml
 time_limit_s: 1800
 # Seconds that Codex gets after the episode to report the usage of its last request, and to exit.
 end_wait_s: 30
+# When a model request fails for good, such as at a rate limit, how often Codex is asked to go
+# on, and the seconds before each time. They count as Codex's own time.
+retries: 5
+retry_wait_s: 30
 
 # Control steps and waypoints that one take_action call may have.
 max_steps_per_call: 200

@@ -14,6 +14,8 @@ features.image_generation = false
 features.goals = false
 features.apps = false
 features.sleep_tool = false
+# Plugins that are installed in the login's account.
+features.plugins = false
 skills.bundled.enabled = false
 tools.experimental_request_user_input.enabled = false
 web_search = "disabled"
@@ -21,3 +23,5 @@ project_doc_max_bytes = 0
 # Codex's texts about its sandbox and about its directory, shell and date.
 include_permissions_instructions = false
 include_environment_context = false
+# Usage reports to OpenAI.
+analytics.enabled = false

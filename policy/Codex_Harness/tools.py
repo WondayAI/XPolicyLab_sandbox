@@ -535,8 +535,8 @@ def _unit_quaternions(action: Action, spec: Mapping[str, Any]) -> Action:
                 continue
             rotation = fields[name][3:]
             norm = np.linalg.norm(rotation)
-            if norm < 1e-6:
-                raise ValueError(f"{part}/{name} has no rotation: {rotation.tolist()}.")
+            if not 1e-6 <= norm < np.inf:
+                raise ValueError(f"{part}/{name} has no usable rotation: {rotation.tolist()}.")
             rotation /= norm
     return action
 

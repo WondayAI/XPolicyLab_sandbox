@@ -244,7 +244,7 @@ def _private_codex(
     model: sub-agents, patches, tool search, messages to the user and a clock.
     Without a context window in the entry Codex never replaces the conversation
     by a summary, for which it would add prompts of its own. A conversation that
-    outgrows the model then fails.
+    outgrows the model then ends the turn.
     """
     codex_home, user_home = root / "codex", root / "home"
     codex_home.mkdir()
@@ -337,12 +337,17 @@ def run_turn(
     ``codex_switches`` sets up; a problem there raises ValueError or OSError
     before Codex starts. The turn ends when the episode is over
     (``tools.ended``), when Codex stops by itself, when the agent's own time
-    reaches ``settings.time_limit_s``, or when Codex fails. Time spent inside
-    tool calls is not the agent's time. Once the episode is over, Codex has
+    reaches ``settings.time_limit_s``, when the conversation outgrows the
+    model's context window, or when Codex fails. Time spent inside tool calls
+    is not the agent's time. Once the episode is over, Codex has
     ``settings.end_wait_s`` to report the usage of its last request. A report
     with the token usage Codex reported so far, each count summed over its
     threads, is returned in every case; when a tool call raised, it comes
     inside ``ToolError``.
+
+    Codex gives up on a model request after some attempts, and on a rate limit
+    at once. It is then asked to go on with the same conversation, without a
+    new text, ``settings.retries`` times and ``settings.retry_wait_s`` apart.
 
     ``said(kind, text)`` receives what Codex writes besides its tool calls: each
     ``message``, and the summary of its ``reasoning`` when Codex gives one.
@@ -357,8 +362,11 @@ def run_turn(
     started = time.monotonic()
     tool_time = 0.0
     usage: dict[str, dict] = {}  # running total per Codex thread
-    usage_updates = tool_calls = 0
+    usage_updates = tool_calls = retries = 0
     stop_reason, error, codex, actual_model = "model_stopped", None, None, None
+    # Why the model is not answering, or None while it does. Time that runs out
+    # meanwhile says nothing about the agent.
+    trouble: str | None = "The model has not answered yet"
     tool_failure: Exception | None = None
 
     def deadline() -> float:
@@ -402,12 +410,13 @@ def run_turn(
             )
             actual_model = thread.get("model")
             thread_id = thread["thread"]["id"]
-            turn = server.request(
-                "turn/start",
-                {"threadId": thread_id, "input": [{"type": "text", "text": task}]},
-                deadline(),
-            )
-            turn_id = turn["turn"]["id"]
+
+            def start_turn(*texts: str) -> str:
+                content = [{"type": "text", "text": text} for text in texts]
+                turn = {"threadId": thread_id, "input": content}
+                return server.request("turn/start", turn, deadline())["turn"]["id"]
+
+            turn_id = start_turn(task)
             interrupted = False
 
             def interrupt() -> None:
@@ -432,6 +441,8 @@ def run_turn(
                     wind_down = time.monotonic() + settings.end_wait_s
                     continue
                 method, params = message.get("method"), message.get("params") or {}
+                if method in ("thread/tokenUsage/updated", "item/tool/call"):
+                    trouble = None
                 if method == "thread/tokenUsage/updated":
                     # Codex sends each thread's running total after a model
                     # request. Threads of sub-agents report their own.
@@ -471,16 +482,28 @@ def run_turn(
                     }.get(item["type"], (None, None))
                     if text:
                         said(kind, text)
+                elif method == "error":  # Codex tries the request again, or its turn fails next
+                    trouble = str(params.get("error"))
                 elif method == "turn/completed" and params["turn"]["id"] == turn_id:
-                    if params["turn"].get("status") == "failed" and not tools.ended:
-                        stop_reason, error = "codex_error", str(params["turn"].get("error"))
-                    break
+                    if params["turn"].get("status") != "failed" or tools.ended:
+                        break
+                    reason = params["turn"].get("error") or {}
+                    trouble = str(reason)
+                    if reason.get("codexErrorInfo") == "contextWindowExceeded":
+                        stop_reason = "context_full"
+                        break
+                    if retries == settings.retries:
+                        stop_reason, error = "codex_error", trouble
+                        break
+                    retries += 1
+                    time.sleep(settings.retry_wait_s)
+                    turn_id = start_turn()
                 elif method and message.get("id") is not None:
                     refusal = {"code": -32601, "message": f"{method} is not served here"}
                     server.send({"id": message["id"], "error": refusal})
         except TimeoutError:
             if not tools.ended:
-                stop_reason = "time_limit"
+                stop_reason, error = ("codex_error", trouble) if trouble else ("time_limit", None)
         except (RuntimeError, OSError) as failure:  # Codex stopped or refused a request
             if not tools.ended:
                 stop_reason, error = "codex_error", str(failure)
@@ -512,7 +535,8 @@ def run_turn(
         #                  because the step budget was used up
         #   model_stopped  Codex ended its turn without calling finish
         #   time_limit     Codex used up time_limit_s
-        #   codex_error    Codex failed, such as at a rate limit; do not score the episode
+        #   context_full   the conversation outgrew the model's context window
+        #   codex_error    Codex failed, or the model stopped answering; do not score the episode
         #   tool_error     the environment failed in a tool call; do not score the episode
         "stop_reason": stop_reason,
         # Token usage of the episode under Codex's own names, such as totalTokens. inputTokens
@@ -520,6 +544,8 @@ def run_turn(
         "tokens": tokens,
         # Model requests that reported their usage.
         "usage_updates": usage_updates,
+        # Times that Codex was asked to go on after a failed model request.
+        "retries": retries,
         # Tool calls that Codex made, those returned with an error included.
         "tool_calls": tool_calls,
         # Seconds that count toward time_limit_s: the turn without the time inside tool calls.

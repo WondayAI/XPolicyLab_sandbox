@@ -21,6 +21,8 @@ class Settings:
     codex_config: Path
     time_limit_s: float
     end_wait_s: float
+    retries: int
+    retry_wait_s: float
     max_steps_per_call: int
     max_waypoints: int
     jpeg_quality: int
@@ -56,8 +58,10 @@ class Settings:
             raise ValueError("max_steps_per_call and max_waypoints must be at least 1")
         if not 1 <= self.jpeg_quality <= 100:
             raise ValueError("jpeg_quality must lie between 1 and 100")
-        if self.decimals < 0 or min(self.time_limit_s, self.end_wait_s) <= 0:
-            raise ValueError("decimals must not be negative and the times must be positive")
+        if min(self.decimals, self.retries, self.retry_wait_s) < 0:
+            raise ValueError("decimals, retries and retry_wait_s must not be negative")
+        if min(self.time_limit_s, self.end_wait_s) <= 0:
+            raise ValueError("time_limit_s and end_wait_s must be positive")
 
 
 DEPLOYMENT_KEYS = (
