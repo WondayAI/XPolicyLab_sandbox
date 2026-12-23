@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
 
-from XPolicyLab.policy.AHA_WAM.debug_env_client import TestEnv as AhaDebugEnv
+import yaml
 from XPolicyLab.utils.action_chunks import validate_action_batch
 
 
@@ -19,7 +19,7 @@ POLICIES = Path(__file__).resolve().parents[1] / "policy"
 # These use a separate runtime, agent RPCs or checkpoint-specific formats.
 # The manager-based demo loop is covered by test_sandbox_evaluation.py.
 CUSTOM_LOOPS = {
-    "demo_agent", "demo_policy", "MotuBrain2_0", "GPT_6_Astra_Direct_EEF", "JoyAI_VL", "ME_Brain_1", "Mem_0",
+    "Mibot_RUA", "demo_agent", "demo_policy", "MotuBrain2_0", "GPT_6_Astra_Direct_EEF", "JoyAI_VL", "ME_Brain_1", "Mem_0",
     "PhysicalRSI", "WallX", "Meituan_Robotics_0",
 }
 SINGLE_ONLY = {
@@ -76,7 +76,8 @@ class AdapterDeployTests(unittest.TestCase):
         # Load deploy.py directly: some adapter package initializers also import model weights.
         cls.loops = {p.parent.name: runpy.run_path(str(p))
                      for p in sorted(POLICIES.glob("*/deploy.py"))
-                     if p.parent.name not in CUSTOM_LOOPS}
+                     if p.parent.name not in CUSTOM_LOOPS
+                     and yaml.safe_load(p.with_name("deploy.yml").read_text()).get("protocol") == "ws"}
 
     def test_empty_single_chunk_cannot_repoll_or_step(self):
         for name, module in self.loops.items():
@@ -135,10 +136,10 @@ class AdapterDeployTests(unittest.TestCase):
                     env.action_type = "joint"
                     chunk = [good, bad]
                     if batch:
-                        loop = self.loops["AHA_WAM"]["eval_one_episode_batch"]
+                        loop = self.loops["MoPA"]["eval_one_episode_batch"]
                         client = Client([[good, good], chunk])
                     else:
-                        loop = self.loops["AHA_WAM"]["eval_one_episode"]
+                        loop = self.loops["MoPA"]["eval_one_episode"]
                         client = Client(chunk)
                     with self.assertRaises((KeyError, ValueError)):
                         loop(env, client)
@@ -150,13 +151,13 @@ class AdapterDeployTests(unittest.TestCase):
                        [packed] * 2, np.stack([packed, packed])):
             env = Environment()
             with self.assertRaises(ValueError):
-                self.loops["AHA_WAM"]["eval_one_episode_batch"](env, Client(chunks))
+                self.loops["MoPA"]["eval_one_episode_batch"](env, Client(chunks))
             self.assertEqual(env.steps, [])
 
     def test_websocket_loop_preserves_packed_numpy_batches(self):
         env = Environment(ids=(7, 3))
         chunks = np.arange(12).reshape(2, 3, 2)
-        self.loops["AHA_WAM"]["eval_one_episode_batch"](env, Client(chunks))
+        self.loops["MoPA"]["eval_one_episode_batch"](env, Client(chunks))
         self.assertEqual([ids for ids, _ in env.steps], [[7, 3], [3]])
         np.testing.assert_array_equal(env.steps[0][1], chunks[:, 0])
         np.testing.assert_array_equal(env.steps[1][1], chunks[1:, 1])
@@ -286,27 +287,7 @@ class AdapterDeployTests(unittest.TestCase):
             self.loops["MoPA"]["eval_one_episode"](env, Client([good, bad]))
         self.assertEqual(env.steps, [])
 
-    def test_aha_debug_preserves_existing_reset_sequence(self):
-        env = AhaDebugEnv.__new__(AhaDebugEnv)
-        env.episode_step_limit = 1
-        env.robot_action_dim_info = {"arm_dim": [1], "ee_dim": [1]}
-        action = {"arm_joint_state": np.zeros(1), "ee_joint_state": np.zeros(1)}
-        env.model_client = Client([action], [action])
-        for _ in range(2):
-            env.reset()
-            env.eval_one_episode()
-        self.assertEqual(env.model_client.calls, ["reset", "reset", "update_obs", "get_action"] * 2)
 
-    def test_chunk_boundary_checks_episode_end_only_once(self):
-        for name in ("A1", "FastWAM", "OpenWAM", "X_WAM"):
-            for chunk_length in (1, 3):
-                with self.subTest(policy=name, chunk_length=chunk_length):
-                    env = Environment()
-                    env.is_episode_end = Mock(wraps=env.is_episode_end)
-                    chunk = [{"step": step} for step in range(chunk_length)]
-                    self.loops[name]["eval_one_episode"](env, Client(chunk, chunk))
-                    self.assertEqual(len(env.steps), 2)
-                    self.assertEqual(env.is_episode_end.call_count, 3)
 
     def test_single_stops_mid_chunk_and_batch_keeps_active_indices_aligned(self):
         for name, module in self.loops.items():

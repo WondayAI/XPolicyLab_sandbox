@@ -7,6 +7,7 @@ the immutable network/JIT but never a random key or cached previous plan.
 
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, named_observation, action_chunks
 from collections.abc import Mapping, Sequence
 import copy
 from pathlib import Path
@@ -102,6 +103,7 @@ class Model(ModelPolicy):
     batches). All K returned commands must run before the next get_action.
     reset() clears the whole stream between episodes/batch rounds.
     """
+    max_num_envs = None
 
     def __init__(self, model_cfg):
         super().__init__()
@@ -131,9 +133,8 @@ class Model(ModelPolicy):
             Path(model_dir).expanduser().resolve(), seed=self.initial_seed
         )
         # Load CUDA/JAX before the shared helper imports OpenCV/HDF5.
-        from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
-        self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.fields = state_fields(self.robot_action_dim_info)
         self.action_dim = sum(size for _, size in self.fields)
         self.model = self.policy.model
@@ -179,21 +180,19 @@ class Model(ModelPolicy):
         self._order = []
         self._consumed.clear()
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        obs_list = [named_observation(obs) for obs in obs_list]
         if (
             not isinstance(obs_list, Sequence)
             or isinstance(obs_list, (str, bytes))
             or not obs_list
         ):
-            raise ValueError("update_obs_batch needs a nonempty list of observations")
+            raise ValueError("update_obs needs a nonempty list of observations")
         encoded, order = {}, []
-        for index, observation in enumerate(obs_list):
+        for env_idx, observation in zip(env_ids, obs_list, strict=True):
             if not isinstance(observation, Mapping):
                 raise TypeError("Each batch observation must be a dictionary")
-            env_idx = _env_id(observation.get("env_idx", index))
             if env_idx in encoded:
                 raise ValueError(f"Duplicate env_idx in observation batch: {env_idx}")
             encoded[env_idx] = observation_from_xpolicylab(observation, self.fields)
@@ -225,23 +224,16 @@ class Model(ModelPolicy):
         self._consumed.add(env_idx)
         return result
 
-    def get_action(self):
-        if len(self._order) != 1:
-            raise ValueError(
-                "get_action needs exactly one observation; use get_action_batch for batches"
-            )
-        return self._get_actions(self._order[0])
-
-    def get_action_batch(self, env_idx_list=None):
+    def get_action(self, env_ids=None):
         """Serial inference with isolated state; not a vectorized throughput claim."""
         order = (
-            self._order if env_idx_list is None else [_env_id(i) for i in env_idx_list]
+            self._order if env_ids is None else [_env_id(i) for i in env_ids]
         )
         if not order or len(set(order)) != len(order):
             raise ValueError(
-                "get_action_batch needs nonempty, distinct environment IDs"
+                "get_action needs nonempty, distinct environment IDs"
             )
         # Validate the whole selection before mutating any plan/RNG state.
         if any(i not in self._observations or i in self._consumed for i in order):
             raise ValueError("Every selected environment needs a fresh observation")
-        return [self._get_actions(i) for i in order]
+        return action_chunks([self._get_actions(i) for i in order])

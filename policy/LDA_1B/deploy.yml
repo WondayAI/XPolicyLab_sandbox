@@ -1,15 +1,7 @@
 policy_name: LDA_1B
-protocol: ws
-host: localhost
-bench_name: null
-task_name: null
 ckpt_name: null
-env_cfg_type: null
-action_type: null
-gpu_id: null
-seed: null
-port: null
-eval_batch: false
+action_type: joint
+checkpoint_seed: 0
 
 checkpoint_path: null
 unnorm_key: null

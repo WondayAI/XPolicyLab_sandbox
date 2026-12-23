@@ -1,1 +1,1 @@
-"""Dexora_1B policy adapter for XPolicyLab."""
+from .model import Model as Policy

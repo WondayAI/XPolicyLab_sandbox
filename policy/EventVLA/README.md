@@ -46,16 +46,16 @@ Checkpoints are stored under `results/Checkpoints/<RUN_ID>/` — not the generic
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. This adapter requires `NUM_ENVS=1`.
+
 ```bash
 cd XPolicyLab/policy/EventVLA
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
   <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
 
 # Example: evaluate a trained EventVLA run on stack_bowls
-bash eval.sh RoboDojo stack_bowls RoboDojo-eventvla-arx_x5-joint-0 arx_x5 joint 0 0 0 <policy_conda_env> <eval_env_conda_env>
+bash eval.sh RoboDojo stack_bowls RoboDojo-eventvla-arx_x5-joint-0 arx_x5 0 0 0 <policy_conda_env> <eval_env_conda_env>
 ```
-
-`EVAL_ENV_TYPE=debug` runs the offline wiring check (no simulator); leave it unset or set `EVAL_ENV_TYPE=sim` for RoboDojo simulation. For split-machine deployment via `setup_eval_policy_server.sh` / `setup_eval_env_client.sh`, follow the [Deployment Flow](../../README.md#-deployment-flow).
 
 ## Configuration
 

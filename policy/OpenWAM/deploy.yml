@@ -1,25 +1,11 @@
 policy_name: OpenWAM
-protocol: ws
 # True batch inference: the Isaac client runs num_envs (sim_config.yml, default
 # 10) parallel envs; get_action_batch stacks every running env into ONE
 # engine.generate_batch forward pass.
-eval_batch: true
 
-# Server transport: overridden by setup_eval_policy_server.sh per launch.
-port: null
-host: localhost
-
-# Identifiers + per-launch wiring (set via --overrides from the eval scripts).
-bench_name: null
-task_name: null
 ckpt_name: null
-env_cfg_type: null
 action_type: ee
-action_dim: null
-seed: 42
-gpu_id: null
-
-# --- OpenWAM-specific keys (resolved in setup_eval_policy_server.sh) ---
+checkpoint_seed: 0
 # OpenWAM source root. null -> the vendored copy at policy/OpenWAM/OpenWAM/.
 openwam_root: null
 # Checkpoint dir containing config.yaml + checkpoint_step_*.safetensors

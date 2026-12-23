@@ -51,16 +51,18 @@ Runs are written to `checkpoints/<bench_name>-<ckpt_name>-<env_cfg_type>-<action
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. Set `NUM_ENVS` to select the number of parallel slots.
+
 ```bash
 cd XPolicyLab/policy/ResWAM
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
   <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
 
 # Example: released checkpoint on stack_bowls, seed 0
-bash eval.sh RoboDojo stack_bowls ResWAM-RoboDojo arx_x5 joint 0 0 0 $(pwd)/.venv RoboDojo
+bash eval.sh RoboDojo stack_bowls ResWAM-RoboDojo arx_x5 0 0 0 $(pwd)/.venv RoboDojo
 ```
 
-The policy server needs about 7 GB of GPU memory (batch of 8 environments) next to the simulator.
+The policy process needs about 7 GB of GPU memory (batch of 8 environments) next to the simulator.
 
 ## Configuration
 

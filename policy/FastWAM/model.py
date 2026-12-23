@@ -1,3 +1,4 @@
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action, policy_checkpoint, latest_numbered
 import os
 import sys
 from pathlib import Path
@@ -7,11 +8,6 @@ import cv2
 import numpy as np
 
 from XPolicyLab.policy_template import ModelPolicy
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 
 
 POLICY_DIR = Path(__file__).resolve().parent
@@ -61,6 +57,8 @@ def _get_instruction(obs: dict, fallback: str) -> str:
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         self.action_type = self.model_cfg["action_type"]
@@ -72,23 +70,19 @@ class Model(ModelPolicy):
             or self.model_cfg.get("prompt")
             or "follow the instruction"
         )
-        self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.last_obs = None
         self.last_instruction = self.default_instruction
         self.model = None
 
         self.allow_dummy_policy = _is_true(self.model_cfg.get("allow_dummy_policy", False))
-        checkpoint_path = self.model_cfg.get("checkpoint_path") or self.model_cfg.get("ckpt_setting")
-        dataset_stats_path = self.model_cfg.get("dataset_stats_path")
-
         if self.allow_dummy_policy:
             print("[FastWAM] allow_dummy_policy=true; real checkpoint loading is skipped for debug flow only.")
             return
 
-        if _is_none_like(checkpoint_path):
-            raise FileNotFoundError("FastWAM requires checkpoint_path/ckpt_setting for real deployment.")
-        if _is_none_like(dataset_stats_path):
-            raise FileNotFoundError("FastWAM requires dataset_stats_path for real deployment.")
+        run = policy_checkpoint(self.model_cfg, __file__)
+        checkpoint_path = latest_numbered(run, "checkpoints/weights/step_*.pt") if run.is_dir() else run
+        dataset_stats_path = self.model_cfg.get("dataset_stats_path") or checkpoint_path.parents[2] / "dataset_stats.json"
 
         for path in (str(FASTWAM_ROOT), str(FASTWAM_SRC)):
             if path not in sys.path:
@@ -114,35 +108,29 @@ class Model(ModelPolicy):
                 "right_camera": {"rgb": _standardize_rgb(vision["cam_right_wrist"]["color"])},
             },
             "joint_action": {
-                "vector": pack_robot_state(
+                "vector": pack_observation(
                     obs,
                     self.action_type,
                     self.robot_action_dim_info,
-                    source_type="obs",
-                    state_type="state",
                 ).astype(np.float32)
             },
         }
         return adapted
 
-    def update_obs(self, obs):
-        self.last_obs = self._encode_obs_for_fastwam(obs)
-        self.last_instruction = _get_instruction(obs, self.default_instruction)
-
-    def update_obs_batch(self, obs_list):
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
         if not obs_list:
-            raise ValueError("update_obs_batch received an empty observation list.")
+            raise ValueError("update_obs received an empty observation list.")
         self._batch_obs = {}
         self._batch_instruction = {}
-        for obs in obs_list:
-            env_idx = int(obs["env_idx"])
+        for env_idx, obs in zip(env_ids, obs_list, strict=True):
             self._batch_obs[env_idx] = self._encode_obs_for_fastwam(obs)
             self._batch_instruction[env_idx] = _get_instruction(obs, self.default_instruction)
 
     def _zero_actions(self):
         dim = sum(self.robot_action_dim_info["arm_dim"]) + sum(self.robot_action_dim_info["ee_dim"])
         zeros = np.zeros((self.replan_steps, dim), dtype=np.float32)
-        return unpack_robot_state(zeros, self.action_type, self.robot_action_dim_info, source_type="obs")
+        return unpack_action(zeros, self.action_type, self.robot_action_dim_info)
 
     def _infer_actions(self, obs, instruction):
         if self.allow_dummy_policy:
@@ -155,17 +143,16 @@ class Model(ModelPolicy):
             action_chunk = action_chunk[None, :]
         n_exec = min(self.replan_steps, action_chunk.shape[0])
         action_chunk = action_chunk[:n_exec]
-        return unpack_robot_state(action_chunk, self.action_type, self.robot_action_dim_info, source_type="obs")
+        return unpack_action(action_chunk, self.action_type, self.robot_action_dim_info)
 
-    def get_action(self):
-        return self._infer_actions(self.last_obs, self.last_instruction)
-
-    def get_action_batch(self, env_idx_list):
+    def get_action(self, env_ids=None):
+        if env_ids is None:
+            env_ids = list(self._batch_obs)
         if not hasattr(self, "_batch_obs"):
-            raise ValueError("No batch observation is available. Call update_obs_batch() first.")
+            raise ValueError("No batch observation is available. Call update_obs() first.")
         return [
             self._infer_actions(self._batch_obs[int(env_idx)], self._batch_instruction[int(env_idx)])
-            for env_idx in env_idx_list
+            for env_idx in env_ids
         ]
 
     def reset(self):

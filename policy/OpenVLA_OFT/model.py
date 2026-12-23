@@ -1,3 +1,4 @@
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action
 import logging
 import os
 import re
@@ -25,11 +26,6 @@ from .openvla_oft.experiments.robot.openvla_utils import (
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import build_run_dir_name, candidate_checkpoint_roots
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 
 
 _POLICY_DIR = Path(__file__).resolve().parent
@@ -366,7 +362,7 @@ def encode_obs(observation, action_type, robot_action_dim_info, default_prompt):
             extract_image(observation, ["cam_right_wrist", "right_camera", "right_wrist", "wrist_right"])
         ),
     }
-    state = pack_robot_state(observation, action_type, robot_action_dim_info, source_type="obs").astype(np.float32)
+    state = pack_observation(observation, action_type, robot_action_dim_info).astype(np.float32)
     prompt = extract_prompt(observation, default_prompt)
     return {
         "full_image": images["cam_high"],
@@ -377,6 +373,8 @@ def encode_obs(observation, action_type, robot_action_dim_info, default_prompt):
     }
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg):
         self._finetune_dir = _resolve_finetune_dir(model_cfg)
         self._dataset_stats_path = _resolve_dataset_stats_path(self._finetune_dir)
@@ -403,22 +401,18 @@ class Model(ModelPolicy):
             self.proprio_projector = get_proprio_projector(
                 self.cfg, self.vla.llm_dim, PROPRIO_DIM
             )
-        
+
         self.task_name = model_cfg["task_name"]
         self.action_type = model_cfg.get("action_type", "joint")
         self.default_prompt = model_cfg.get("prompt", self.task_name)
         env_cfg = model_cfg.get("env_cfg") or model_cfg.get("env_cfg_type")
-        self.robot_action_dim_info = (
-            get_robot_action_dim_info(env_cfg) if env_cfg is not None else None
-        )
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.observation_window: dict[str, Any] | None = None
         self._latest_env_idx_list: list[int] = [0]
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
-        self._latest_env_idx_list = [obs.get("env_idx", index) for index, obs in enumerate(obs_list)]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        self._latest_env_idx_list = env_ids
         encoded_obs_list = [
             encode_obs(obs, self.action_type, self.robot_action_dim_info, self.default_prompt) for obs in obs_list
         ]
@@ -436,35 +430,28 @@ class Model(ModelPolicy):
             use_film=self.cfg.use_film,
         )
         return actions
-    
-    def get_action(self, **kwargs):
-        action_list = self.get_action_batch(env_idx_list=[self._latest_env_idx_list[0]], **kwargs)
-        return action_list[0]
 
-    def get_action_batch(self, env_idx_list=None, **kwargs):
+    def get_action(self, env_ids=None):
         if self.observation_window is None:
-            raise AssertionError("update_obs or update_obs_batch first!")
+            raise AssertionError("update_obs first!")
 
-        env_idx_list = env_idx_list or self._latest_env_idx_list
+        env_ids = self._latest_env_idx_list if env_ids is None else env_ids
 
         action_list = []
 
-        for batch_index, _ in enumerate(env_idx_list):
+        for env_id in env_ids:
+            batch_index = self._latest_env_idx_list.index(env_id)
             action_chunk = self.infer(self.observation_window[batch_index])
-            if self.robot_action_dim_info is None:
-                action_list.append(action_chunk)
-            else:
-                action_list.append(
-                    unpack_robot_state(
-                        action_chunk,
-                        self.action_type,
-                        self.robot_action_dim_info,
-                        source_type="obs",
-                    )
+            action_list.append(
+                unpack_action(
+                    action_chunk,
+                    self.action_type,
+                    self.robot_action_dim_info,
                 )
-        
+            )
+
         return action_list
-    
+
     def reset(self):
         return
     # TODO

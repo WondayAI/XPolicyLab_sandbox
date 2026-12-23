@@ -5,7 +5,7 @@ Run from the checkout with:
 
 No weights, simulator, Conda, or production env_cfg are needed. Only metadata
 location and test image sizes are substituted. The server, codec, synchronous
-client, AHA_WAM deployment loops and action validator are real. This does
+client, MoPA deployment loops and action validator are real. This does
 not exercise the Conda-based eval.sh launchers or establish model task success.
 """
 from __future__ import annotations
@@ -71,7 +71,7 @@ class DebugClosedLoopTests(unittest.IsolatedAsyncioTestCase):
 
     async def _run_loop(self, robot, action_type, encoded, batch):
         cfg = {
-            "policy_name": "AHA_WAM", "env_cfg_type": robot,
+            "policy_name": "MoPA", "env_cfg_type": robot,
             "action_type": action_type, "protocol": "ws",
             "evaluation_id": f"test-{uuid4().hex}", "trial_id": "debug-trial",
             "action_case_id": None, "repeat_index": None,

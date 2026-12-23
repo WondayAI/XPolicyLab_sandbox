@@ -100,60 +100,13 @@ bash train.sh RoboTwin wsp2_clean arx_x5 joint 0 0,1,2,3,4,5,6,7
 
 ## Evaluation
 
-Run evaluation from a RoboTwin workspace in which this checkout is the
-`XPolicyLab/` submodule. The standard local entrypoint takes the current
-XPolicyLab 10-argument form:
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. This adapter requires `NUM_ENVS=1`.
 
 ```bash
 cd XPolicyLab/policy/WorldScape_Policy_2
-bash eval.sh \
-  <bench_name> <task_name> <ckpt_name> \
-  <env_cfg_type> joint <seed> \
-  <policy_gpu_id> <env_gpu_id> \
-  <worldscape_policy_env> <robotwin_eval_env>
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
+  <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
 ```
-
-Example, with the checkpoint downloaded to
-`checkpoints/wsp_2_posttrain_robotwin2_c2r` as above:
-
-```bash
-bash eval.sh \
-  RoboTwin adjust_bottle wsp_2_posttrain_robotwin2_c2r \
-  arx_x5 joint 0 0 0 worldscape-policy robotwin
-```
-
-`<ckpt_name>` may also be an absolute checkpoint directory, or you can set
-`WORLDSCAPE_CHECKPOINT=/path/to/checkpoint` to force one.
-
-The wrapper starts a websocket policy server in its own process group, waits
-for the listening port, runs the shared XPolicyLab environment client, and
-cleans up the complete server process group on exit.
-
-For split-machine evaluation, install the appropriate environment on each
-machine and use a reachable address:
-
-```bash
-# Policy-server machine (checkpoint under checkpoints/ or via WORLDSCAPE_CHECKPOINT)
-bash setup_eval_policy_server.sh \
-  <bench_name> <task_name> <ckpt_name> \
-  <env_cfg_type> joint <seed> <policy_gpu_id> \
-  <worldscape_policy_env> <port> 0.0.0.0
-
-# Environment-client machine
-bash setup_eval_env_client.sh \
-  <bench_name> <task_name> <ckpt_name> \
-  <env_cfg_type> joint <seed> <env_gpu_id> \
-  <robotwin_eval_env> \
-  "ckpt_name=<ckpt_name>,action_type=joint" \
-  <port> <policy_server_ip>
-```
-
-Open the chosen TCP port between the machines. Transport is websocket
-(`protocol: ws`).
-
-For a protocol/action-shape smoke test without loading WorldScape weights, set
-`WORLDSCAPE_ALLOW_DUMMY_POLICY=true` and use the XPolicyLab debug environment.
-Dummy mode returns zero actions and is not a model-quality evaluation.
 
 ## Configuration
 
@@ -194,6 +147,5 @@ order.
 
 ## Limitations
 
-- `eval_batch` and both batch APIs are disabled. One policy-server instance
+- `NUM_ENVS` and both batch APIs are disabled. One policy-server instance
 owns one mutable rollout/history state and serves one active environment.
-

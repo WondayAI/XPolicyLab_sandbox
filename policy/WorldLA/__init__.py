@@ -1,1 +1,1 @@
-"""WorldLA policy adapter; model weights and backbone live upstream."""
+from .model import Model as Policy

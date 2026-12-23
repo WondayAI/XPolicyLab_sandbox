@@ -1,7 +1,7 @@
 import base64
 import json
 
-from XPolicyLab.policy.demo_policy.deploy import _validate_chunks
+from XPolicyLab.evaluation.model_loop import validate_chunks
 from XPolicyLab.policy_template import BasePolicy
 from XPolicyLab.utils.process_data import encode_image_bit
 
@@ -46,7 +46,7 @@ def get_obs(env_manager):
 
 def take_action(env_manager, actions):
     ids = env_manager.active_env_ids
-    _validate_chunks([[action] for action in actions], ids, env_manager)
+    validate_chunks([[action] for action in actions], ids, env_manager)
     result = env_manager.take_action(actions, env_ids=ids)
     skipped = [i for i in ids if not result["executed"][i]]
     if skipped:

@@ -1,19 +1,16 @@
 """XPolicyLab bridge for MWA-Phoenix RoboTwin joint-action inference."""
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action
 import numpy as np
 from XPolicyLab.policy_template import ModelPolicy
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    get_batch_size,
-    pack_robot_state,
-    unpack_robot_state,
-)
+from XPolicyLab.utils.process_data import get_batch_size
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 from .runtime.loader import POLICY_DIR, build_runtime
 
 
 class Model(ModelPolicy):
     """Translate XPolicyLab RGB observations and joint actions for MWA-Phoenix."""
+    max_num_envs = None
 
     def __init__(self, model_cfg):
         self.cfg = dict(model_cfg)
@@ -24,7 +21,7 @@ class Model(ModelPolicy):
             raise ValueError(
                 "RoboTwin aloha-agilex uses env_cfg_type=arx_x5 and action_type=joint"
             )
-        self.dims = get_robot_action_dim_info(self.cfg["env_cfg_type"])
+        self.dims = policy_dimensions(model_cfg)
         if list(self.dims["arm_dim"]) != [6, 6] or list(self.dims["ee_dim"]) != [1, 1]:
             raise ValueError(
                 "Checkpoint requires two 6-DoF arms and one scalar gripper per arm"
@@ -41,8 +38,8 @@ class Model(ModelPolicy):
 
     def _adapt(self, obs):
         state = np.asarray(
-            pack_robot_state(
-                obs, "joint", self.dims, source_type="obs", state_type="state"
+            pack_observation(
+                obs, "joint", self.dims
             ),
             dtype=np.float32,
         )
@@ -71,13 +68,9 @@ class Model(ModelPolicy):
             session.update_obs(adapted)
         return adapted, prompt
 
-    def update_obs(self, obs):
-        self.last = self._ingest(self.single, obs)
-
-    def update_obs_batch(self, obs_list):
-        if isinstance(obs_list, dict):
-            obs_list = [obs_list]
-        indices = [int(o["env_idx"]) for o in obs_list]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        indices = env_ids
         if not indices or len(set(indices)) != len(indices):
             raise ValueError("Expected unique env_idx values")
         for env_idx, obs in zip(indices, obs_list):
@@ -101,13 +94,10 @@ class Model(ModelPolicy):
         ):
             raise ValueError("Invalid policy action chunk")
         # No extra clipping: preserve the released policy's native joint/gripper outputs.
-        return unpack_robot_state(chunk, "joint", self.dims, source_type="obs")
+        return unpack_action(chunk, "joint", self.dims)
 
-    def get_action(self):
-        return self._predict(self.single, self.last)
-
-    def get_action_batch(self, env_idx_list=None):
-        indices = self.order if env_idx_list is None else [int(i) for i in env_idx_list]
+    def get_action(self, env_ids=None):
+        indices = self.order if env_ids is None else [int(i) for i in env_ids]
         if (
             not indices
             or len(set(indices)) != len(indices)

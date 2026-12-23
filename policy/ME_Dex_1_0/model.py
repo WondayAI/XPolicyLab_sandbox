@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, named_observation, action_chunks
 import os
 import sys
 from pathlib import Path
@@ -9,7 +10,6 @@ import numpy as np
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
-from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
 
 XPL_ROOT = Path(__file__).resolve().parents[2]
@@ -37,6 +37,7 @@ def _instruction(obs: dict[str, Any]) -> str:
 
 class Model(ModelPolicy):
     """ME-Dex-1.0 adapter for Aloha-AgileX joint control."""
+    max_num_envs = 1
 
     def __init__(self, model_cfg: dict[str, Any]):
         self.model_cfg = model_cfg
@@ -46,7 +47,7 @@ class Model(ModelPolicy):
             raise ValueError("ME_Dex_1_0 only supports action_type=joint")
         if self.env_cfg_type != "arx_x5":
             raise ValueError("ME_Dex_1_0 only supports env_cfg_type=arx_x5")
-        self.robot_dims = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_dims = policy_dimensions(model_cfg)
         arm_dims = self.robot_dims["arm_dim"]
         ee_dims = self.robot_dims["ee_dim"]
         if len(arm_dims) != 2 or len(ee_dims) != 2:
@@ -91,7 +92,9 @@ class Model(ModelPolicy):
             raise ValueError(f"Invalid {name} image shape: {image.shape}")
         return image
 
-    def update_obs(self, obs: dict[str, Any]) -> None:
+    def update_obs(self, obs_list, env_ids=None):
+        obs, = obs_list
+        obs = named_observation(obs)
         state = obs.get("state", {})
         parts = []
         for name, size in self.action_layout:
@@ -110,12 +113,7 @@ class Model(ModelPolicy):
         )
         self._obs_ready = True
 
-    def update_obs_batch(self, obs_list: list[dict[str, Any]]) -> None:
-        if len(obs_list) != 1:
-            raise RuntimeError("ME_Dex_1_0 does not support batched inference")
-        self.update_obs(obs_list[0])
-
-    def get_action(self) -> list[dict[str, np.ndarray]]:
+    def get_action(self, env_ids=None):
         if not self._obs_ready:
             raise RuntimeError("Call update_obs before get_action")
         chunk = np.asarray(self.policy.get_action(), dtype=np.float32)
@@ -129,12 +127,7 @@ class Model(ModelPolicy):
                 action[name] = vector[offset : offset + size].copy()
                 offset += size
             actions.append(action)
-        return actions
-
-    def get_action_batch(self, env_idx_list=None):
-        if env_idx_list is not None and len(env_idx_list) != 1:
-            raise RuntimeError("ME_Dex_1_0 does not support batched inference")
-        return [self.get_action()]
+        return action_chunks([actions])
 
     def reset(self) -> None:
         self.policy.reset()

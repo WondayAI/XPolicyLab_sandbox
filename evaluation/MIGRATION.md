@@ -4,7 +4,7 @@
 
 ## Architecture & Contract
 
-The [examiner](examiner.py) creates a RoboSandbox session and launches one [runner](runner.py). Each round resets the environment and issues a short-lived grant; the runner initializes the package’s `Policy` once per session and passes it to `deploy.eval_one_episode` each round. The model demo calls `prepare_case` before reset and `on_trial_end` after a successful round. Keep model weights in `__init__` and clear per-slot state in `reset()`.
+The [examiner](examiner.py) creates a RoboSandbox session and launches one [runner](runner.py). Each round resets the environment and issues a short-lived grant; the runner initializes the package’s `Policy` once per session and passes it to `deploy.eval_one_episode` each round. The [shared model loop](model_loop.py) calls `prepare_case` before reset and `on_trial_end` after a successful round. Keep model weights in `__init__` and clear per-slot state in `reset()`.
 
 | Boundary | Contract |
 | --- | --- |
@@ -13,7 +13,7 @@ The [examiner](examiner.py) creates a RoboSandbox session and launches one [runn
 | [`deploy.py`](../policy/demo_policy/deploy.py) | Single entry point `eval_one_episode(env_manager, policy_manager)` calling `policy_manager.reset()` and stepping active `env_ids` through each predicted chunk. Works identically for 1 or N slots. |
 | [SDK actions](../third_party/robosandbox_api/docs/base-env-api.md#take_action) | All per-slot calls default `env_ids=None` to all slots. When passing `env_ids`, `observations[i]` and `actions[i]` correspond to `env_ids[i]`, while `take_action` results stay in session order. |
 
-For each arm, supply exactly one supported target field. A joint target goes in `action["left_arm"]["joint_state"]` and a pose goes in `action["left_arm"]["ee_pose"]`. The gripper uses `action["left_ee"]["joint_state"]` in both cases. The launcher accepts nine positional arguments. Keep legacy checkpoint name resolution inside the policy.
+For each arm, supply exactly one supported target field. A joint target goes in `action["left_arm"]["joint_state"]` and a pose goes in `action["left_arm"]["ee_pose"]`. The gripper uses `action["left_ee"]["joint_state"]` in both cases. The launcher accepts nine positional arguments. Set `action_type` and `checkpoint_seed` in `deploy.yml`. Use [policy_io](../utils/policy_io.py) for checkpoint dimensions and nested robot observations and actions. Set `EVAL_DEPTH=1` to request depth for models that require it.
 
 ## Verification Checklist
 

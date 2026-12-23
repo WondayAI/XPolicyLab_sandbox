@@ -1,5 +1,6 @@
 """Evo-1's released RoboTwin policy behind the XPolicyLab observation contract."""
 
+from XPolicyLab.utils.policy_io import policy_dimensions, named_observation, action_chunks
 from pathlib import Path
 import json
 import os
@@ -11,7 +12,6 @@ import torch
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
-from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
 
 POLICY_DIR = Path(__file__).resolve().parent
@@ -82,6 +82,8 @@ def load_backend(checkpoint_dir, model_cfg):
 
 
 class Model(ModelPolicy):
+    max_num_envs = 1
+
     def __init__(self, model_cfg):
         super().__init__()
         self.model_cfg = dict(model_cfg)
@@ -90,7 +92,7 @@ class Model(ModelPolicy):
         self.env_cfg_type = model_cfg.get("env_cfg_type")
         if self.env_cfg_type not in ("arx_x5", "aloha_agilex"):
             raise ValueError("Use RoboTwin arx_x5 (or its aloha_agilex configuration).")
-        dims = get_robot_action_dim_info(self.env_cfg_type)
+        dims = policy_dimensions(model_cfg)
         if len(dims["arm_dim"]) != 2 or len(dims["ee_dim"]) != 2:
             raise ValueError("This checkpoint requires a bimanual robot.")
         self.state_dims = tuple(v for pair in zip(dims["arm_dim"], dims["ee_dim"]) for v in pair)
@@ -109,8 +111,8 @@ class Model(ModelPolicy):
         self.default_dataset_key = self._dataset_key(model_cfg.get("task_name"))
         self._validate_stats(self.default_dataset_key)
         self.current_dataset_key = self.default_dataset_key
-        if model_cfg.get("seed") is not None:
-            torch.manual_seed(int(model_cfg["seed"]))
+        if model_cfg.get("inference_seed") is not None:
+            torch.manual_seed(int(model_cfg["inference_seed"]))
         self.model, self.normalizer = load_backend(checkpoint_dir, model_cfg)
         self.device = next(self.model.parameters()).device
         self.reset()
@@ -139,7 +141,9 @@ class Model(ModelPolicy):
                 if not np.isfinite(array).all():
                     raise ValueError(f"Nonfinite {feature}.{metric} for {dataset_key}")
 
-    def update_obs(self, obs):
+    def update_obs(self, obs_list, env_ids=None):
+        obs, = obs_list
+        obs = named_observation(obs)
         state_parts = []
         for key, dim in zip(STATE_KEYS, self.state_dims):
             value = np.asarray(obs["state"][key], dtype=np.float32).reshape(-1)
@@ -162,7 +166,7 @@ class Model(ModelPolicy):
         self._validate_stats(dataset_key)
         self._observation = (images, np.concatenate(state_parts), prompt, dataset_key)
 
-    def get_action(self):
+    def get_action(self, env_ids=None):
         if self._observation is None:
             raise RuntimeError("Call update_obs after reset and before get_action.")
         images, state, prompt, dataset_key = self._observation
@@ -191,14 +195,8 @@ class Model(ModelPolicy):
             raise ValueError("Model returned an undersized or nonfinite action chunk.")
         actions = smooth_actions(actions, self.smoothing_kernel)[:self.action_horizon]
         offsets = np.cumsum((0,) + self.state_dims)
-        return [{key: row[offsets[i]:offsets[i + 1]].copy()
-                 for i, key in enumerate(STATE_KEYS)} for row in actions]
-
-    def update_obs_batch(self, obs_list):
-        raise NotImplementedError("Evo_1 uses single-environment rollouts; eval_batch=false.")
-
-    def get_action_batch(self, env_idx_list=None):
-        raise NotImplementedError("Evo_1 does not enable batched evaluation.")
+        return action_chunks([[{key: row[offsets[i]:offsets[i + 1]].copy()
+                 for i, key in enumerate(STATE_KEYS)} for row in actions]])
 
     def prepare_case(self, case_meta=None):
         if case_meta and case_meta.get("task_name"):

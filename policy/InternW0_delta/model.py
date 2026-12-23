@@ -10,10 +10,7 @@ from typing import Any
 
 import numpy as np
 import torch
-import torchvision.transforms.functional as transforms_F
-from omegaconf import OmegaConf
 
-from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 
 from ._adapter_base import StatefulWAMAdapter, as_bool, optional_float, optional_int
@@ -73,6 +70,7 @@ def build_training_exact_canvas(
     canvas_size: tuple[int, int],
 ) -> torch.Tensor:
     """Reproduce training's resize-only three-camera T canvas, without crop."""
+    import torchvision.transforms.functional as transforms_F
 
     processor_h, processor_w = map(int, processor_size)
     canvas_h, canvas_w = map(int, canvas_size)
@@ -104,23 +102,13 @@ def build_training_exact_canvas(
     return canvas.mul(2.0).sub(1.0)
 
 
-class Model(ModelPolicy):
+class Model(StatefulWAMAdapter):
     """XPolicyLab model adapter with one stateful WAM session per RoboDojo environment."""
 
-    __init__ = StatefulWAMAdapter.__init__
-    _adapt_obs = StatefulWAMAdapter._adapt_obs
-    _ingest = StatefulWAMAdapter._ingest
-    update_obs = StatefulWAMAdapter.update_obs
-    _session_for = StatefulWAMAdapter._session_for
-    update_obs_batch = StatefulWAMAdapter.update_obs_batch
-    _dummy_actions = StatefulWAMAdapter._dummy_actions
-    _predict = StatefulWAMAdapter._predict
-    get_action = StatefulWAMAdapter.get_action
-    get_action_batch = StatefulWAMAdapter.get_action_batch
-    get_timing_rollout = StatefulWAMAdapter.get_timing_rollout
-    reset = StatefulWAMAdapter.reset
 
     def _load_real_policy(self) -> None:
+        from omegaconf import OmegaConf
+
         runtime_root = _require_dir(
             self.model_cfg.get("wam_root", "wam_runtime"), "wam_root"
         )
@@ -233,7 +221,7 @@ class Model(ModelPolicy):
             replan_steps=self.replan_steps,
             num_inference_steps=int(self.model_cfg.get("num_inference_steps") or 10),
             sigma_shift=optional_float(self.model_cfg.get("sigma_shift")),
-            seed=optional_int(self.model_cfg.get("seed")),
+            seed=optional_int(self.model_cfg.get("inference_seed")),
             text_cfg_scale=float(self.model_cfg.get("text_cfg_scale") or 1.0),
             negative_prompt=str(self.model_cfg.get("negative_prompt") or ""),
             rand_device=str(self.model_cfg.get("rand_device") or "cpu"),
@@ -262,7 +250,6 @@ class Model(ModelPolicy):
                 )
 
         self.session_factory = partial(TrainingExactSession, self.runtime, session_cfg)
-        self.session = self.session_factory()
         print(
             "[InternW0_delta] initialized "
             f"checkpoint={checkpoint_path} horizon={self.action_horizon} "

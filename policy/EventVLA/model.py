@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action, vla_checkpoint
 import ast
 import logging
 import sys
@@ -13,11 +14,6 @@ import cv2
 import numpy as np
 
 from XPolicyLab.policy_template import ModelPolicy
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 
 
 _CUR_DIR = Path(__file__).resolve().parent
@@ -120,6 +116,8 @@ def _maybe_literal(value: Any) -> Any:
 
 
 class Model(ModelPolicy):
+    max_num_envs = 1
+
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         self.action_type = self.model_cfg.get("action_type", "joint")
@@ -129,7 +127,7 @@ class Model(ModelPolicy):
         self.env_cfg_type = self.model_cfg.get("env_cfg_type")
         if self.env_cfg_type is None:
             raise ValueError("EventVLA requires env_cfg_type.")
-        self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.action_dim = sum(self.robot_action_dim_info["arm_dim"]) + sum(
             self.robot_action_dim_info["ee_dim"]
         )
@@ -145,20 +143,13 @@ class Model(ModelPolicy):
             sys.path.insert(0, str(eventvla_root))
         self.eventvla_root = eventvla_root
 
-        from deployment.model_server.tools.websocket_policy_client import WebsocketClientPolicy
+        import torch
+        from eventvla.model.framework.base_framework import baseframework
         from eventvla.model.legacy_compat import normalize_legacy_checkpoint_config
         from eventvla.model.memory_ablation import KEYFRAME_IMAGE_MEMORY_MODES
         from eventvla.model.tools import read_mode_config
 
-        self._client_cls = WebsocketClientPolicy
-        self.checkpoint_path = _optional_path(
-            self.model_cfg.get("checkpoint_path"),
-            _CUR_DIR,
-        )
-        if self.checkpoint_path is None or not self.checkpoint_path.is_file():
-            raise FileNotFoundError(f"Missing EventVLA checkpoint: {self.checkpoint_path}")
-        self.checkpoint_path = self.checkpoint_path.resolve()
-
+        self.checkpoint_path = vla_checkpoint(model_cfg, __file__)
         model_config, norm_stats = read_mode_config(self.checkpoint_path)
         self.model_config, compat_info = normalize_legacy_checkpoint_config(model_config)
         if compat_info.get("enabled", False):
@@ -252,36 +243,18 @@ class Model(ModelPolicy):
             keyframe_cluster_timestep_window = self.memory_config.get("keyframe_cluster_timestep_window", 20)
         self.keyframe_cluster_timestep_window = int(keyframe_cluster_timestep_window or 20)
 
-        self.client = self._connect_client()
+        self.model = baseframework.from_pretrained(str(self.checkpoint_path)).to(torch.bfloat16).to("cuda").eval()
         self.obs_by_env: dict[int, dict[str, Any]] = {}
         self.runtime_by_env: dict[int, RuntimeState] = {}
         self._latest_env_idx_list = [0]
 
         print(
-            f"[EventVLA] connected to EventVLA server, action_dim={self.action_dim}, "
+            f"[EventVLA] loaded EventVLA, action_dim={self.action_dim}, "
             f"chunk={self.action_chunk_size}, sampling_interval={self.sampling_interval}, "
             f"unnorm_key={self.unnorm_key}, action_mode={self.action_mode}, "
             f"temporal_abs={self.temporal_absolute_indices}, temporal_delta={self.temporal_anchor_deltas}, "
             f"uses_keyframe_images={self.uses_keyframe_image_inputs}"
         )
-
-    def _connect_client(self):
-        return self._client_cls(
-            self.model_cfg.get("eventvla_server_host", "127.0.0.1"),
-            int(self.model_cfg.get("eventvla_server_port", 5694)),
-        )
-
-    def _call_server_with_reconnect(self, method_name: str, *args):
-        try:
-            return getattr(self.client, method_name)(*args)
-        except Exception as first_error:
-            logging.warning("EventVLA websocket %s failed; reconnecting once: %s", method_name, first_error)
-            try:
-                self.client.close()
-            except Exception:
-                pass
-            self.client = self._connect_client()
-            return getattr(self.client, method_name)(*args)
 
     def _new_runtime(self) -> RuntimeState:
         runtime = RuntimeState()
@@ -312,24 +285,20 @@ class Model(ModelPolicy):
             "image": images,
         }
         try:
-            converted_obs["state"] = pack_robot_state(
+            converted_obs["state"] = pack_observation(
                 observation,
                 self.action_type,
                 self.robot_action_dim_info,
-                source_type="obs",
             ).astype(np.float32)
         except KeyError:
             if self.action_mode in {"delta", "rel"}:
                 raise
         return converted_obs
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
         self._latest_env_idx_list = []
-        for obs in obs_list:
-            env_idx = int(obs.get("env_idx", 0))
+        for env_idx, obs in zip(env_ids, obs_list, strict=True):
             self._latest_env_idx_list.append(env_idx)
             self.obs_by_env[env_idx] = self._convert_obs(obs)
 
@@ -393,9 +362,7 @@ class Model(ModelPolicy):
                 "use_ddim": self.use_ddim,
                 "num_ddim_steps": self.num_ddim_steps,
             }
-            response = self._call_server_with_reconnect("predict_action", vla_input)
-            self._raise_for_server_error(response)
-            response_data = response.get("data", {}) if isinstance(response, dict) else {}
+            response_data = self.model.predict_action(**vla_input)
             if "normalized_actions" not in response_data:
                 raise KeyError(f"EventVLA response missing normalized_actions: {response_data.keys()}")
             normalized_actions = np.asarray(response_data["normalized_actions"][0], dtype=np.float32)
@@ -436,32 +403,25 @@ class Model(ModelPolicy):
             raise ValueError(f"Expected action dim {self.action_dim}, got {action.shape[-1]}.")
         return action.astype(np.float32)
 
-    def get_action(self):
-        return self.get_action_batch(env_idx_list=[self._latest_env_idx_list[0]])[0]
-
-    def get_action_batch(self, env_idx_list=None):
-        if env_idx_list is None:
-            env_idx_list = self._latest_env_idx_list
+    def get_action(self, env_ids=None):
+        if env_ids is None:
+            env_ids = self._latest_env_idx_list
         return [
             [
-                unpack_robot_state(
+                unpack_action(
                     self._next_action_vector(int(env_idx)),
                     self.action_type,
                     self.robot_action_dim_info,
-                    source_type="obs",
                 )
             ]
-            for env_idx in env_idx_list
+            for env_idx in env_ids
         ]
 
     def reset(self):
         self.obs_by_env.clear()
         self.runtime_by_env.clear()
         self._latest_env_idx_list = [0]
-        try:
-            self._call_server_with_reconnect("reset_memory")
-        except Exception as exc:
-            logging.warning("Failed to reset EventVLA server memory: %s", exc)
+        self.model.reset_memory()
 
     def _reset_runtime(self, runtime: RuntimeState, keep_step: bool) -> None:
         step = runtime.step if keep_step else 0
@@ -777,14 +737,6 @@ class Model(ModelPolicy):
         if runtime.first_chunk_random_replan_step is None:
             return False
         return int(step) >= int(runtime.first_chunk_random_replan_step)
-
-    @staticmethod
-    def _raise_for_server_error(response: Any) -> None:
-        if not isinstance(response, dict) or response.get("ok", True):
-            return
-        error = response.get("error", {})
-        message = error.get("message", response) if isinstance(error, dict) else error
-        raise RuntimeError(f"EventVLA server returned error: {message}")
 
     @staticmethod
     def _unnormalize_actions(normalized_actions: np.ndarray, action_norm_stats: dict) -> np.ndarray:

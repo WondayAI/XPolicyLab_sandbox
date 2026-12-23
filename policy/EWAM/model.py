@@ -23,6 +23,7 @@ spans 3 env steps (see ``_BENCH_DEFAULTS``):
 
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, named_observation, action_chunks
 import sys
 from pathlib import Path
 from typing import Any
@@ -32,7 +33,6 @@ import numpy as np
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
-from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
 POLICY_DIR = Path(__file__).resolve().parent
 # Vendored EWAM inference subset (models/, wan/, utils/, data/utils/, configs/).
@@ -227,6 +227,8 @@ def _unify_state_to_16(state14: np.ndarray) -> np.ndarray:
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg):
         super().__init__()
         self.model_cfg = model_cfg
@@ -235,7 +237,7 @@ class Model(ModelPolicy):
         if self.action_type != "joint":
             raise ValueError(f"EWAM only supports action_type=joint, got {self.action_type!r}")
 
-        dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        dim_info = policy_dimensions(model_cfg)
         if list(dim_info["arm_dim"]) != _EXPECTED_ARM_DIMS or list(dim_info["ee_dim"]) != _EXPECTED_EE_DIMS:
             raise ValueError(
                 f"EWAM checkpoints expect a dual 6+1 arm robot, got {dim_info} for {self.env_cfg_type}"
@@ -445,24 +447,17 @@ class Model(ModelPolicy):
         actions16 = actions.float().cpu().numpy()
         return [a[..., _VALID_ACTION_DIMS] for a in actions16]
 
-    def update_obs(self, obs):
-        self._obs = obs
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        obs_list = [named_observation(obs) for obs in obs_list]
+        self._obs_batch = dict(zip(env_ids, obs_list, strict=True))
 
-    def update_obs_batch(self, obs_list):
-        for i, obs in enumerate(obs_list):
-            self._obs_batch[int(obs.get("env_idx", i))] = obs
-
-    def get_action(self):
-        if self._obs is None:
-            raise RuntimeError("get_action called before update_obs")
-        return self._infer(self._obs)
-
-    def get_action_batch(self, env_idx_list=None):
-        env_ids = list(self._obs_batch) if env_idx_list is None else [int(i) for i in env_idx_list]
+    def get_action(self, env_ids=None):
+        env_ids = list(self._obs_batch) if env_ids is None else [int(i) for i in env_ids]
         missing = [i for i in env_ids if i not in self._obs_batch]
         if missing:
-            raise RuntimeError(f"get_action_batch called before update_obs_batch for envs {missing}")
-        return self._infer_batch([self._obs_batch[i] for i in env_ids])
+            raise RuntimeError(f"get_action called before update_obs for envs {missing}")
+        return action_chunks(self._infer_batch([self._obs_batch[i] for i in env_ids]))
 
     def reset(self):
         self._obs = None

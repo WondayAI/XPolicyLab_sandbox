@@ -52,12 +52,14 @@ bash train.sh RoboTwin C2R arx_x5 joint 42 0,1,2,3,4,5,6,7
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. Set `NUM_ENVS` to select the number of parallel slots.
+
 PatchWAM-Lite supports RoboTwin dual-arm `joint` control with `arx_x5` and `aloha_agilex` (both use 6+1 dimensions per arm). The published protocol is action horizon 16, replan 16, 10 denoising steps, unseen instructions, 50 tasks, clean and randomized conditions, and 100 episodes per task per condition.
 
 ```bash
 export PATCHWAM_FLUX2_MODEL=/path/to/flux-2-klein-base-4b.safetensors
 export PATCHWAM_AE_MODEL=/path/to/ae.safetensors
-bash eval.sh RoboTwin adjust_bottle PatchWAM-C2R-step140000 arx_x5 joint 0 \
+bash eval.sh RoboTwin adjust_bottle PatchWAM-C2R-step140000 arx_x5 0 \
   0 0 patchwam RoboTwin
 ```
 
@@ -65,7 +67,7 @@ For protocol-only validation without loading model assets:
 
 ```bash
 PATCHWAM_ALLOW_DUMMY_POLICY=true EVAL_ENV_TYPE=debug \
-  bash eval.sh RoboTwin adjust_bottle PatchWAM-C2R-step140000 arx_x5 joint 0 \
+  bash eval.sh RoboTwin adjust_bottle PatchWAM-C2R-step140000 arx_x5 0 \
   0 0 patchwam base
 ```
 

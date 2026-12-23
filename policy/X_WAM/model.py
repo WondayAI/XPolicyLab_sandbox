@@ -10,12 +10,13 @@ Data flow per inference:
                     ->  integrated to absolute EE poses (anchored on current state)
                     ->  XPolicyLab ee action dicts.
 
-Batching: ``update_obs_batch`` / ``get_action_batch`` collect every running env,
+Batching: ``update_obs`` / ``get_action`` collect every running env,
 stack them, and run a single ``infer_batch`` call so the GPU sees a real batch.
 """
 
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, named_observation, action_chunks, policy_checkpoint
 import hashlib
 import sys
 from pathlib import Path
@@ -25,7 +26,6 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from XPolicyLab.policy_template import ModelPolicy
-from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
 POLICY_DIR = Path(__file__).resolve().parent
 XWAM_ROOT = POLICY_DIR / "X-WAM"
@@ -146,6 +146,8 @@ def _reframe_quat_train_to_env(quat_wxyz: np.ndarray) -> np.ndarray:
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         self.action_type = self.model_cfg.get("action_type") or "ee"
@@ -156,7 +158,7 @@ class Model(ModelPolicy):
         self.env_cfg_type = self.model_cfg.get("env_cfg_type")
         if not self.env_cfg_type:
             raise ValueError("env_cfg_type is required for X-WAM.")
-        self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.num_arms = len(self.robot_action_dim_info["arm_dim"])
         if self.num_arms not in (1, 2):
             raise ValueError(f"X-WAM supports single- or dual-arm only, got {self.num_arms} arms.")
@@ -169,7 +171,7 @@ class Model(ModelPolicy):
             or "follow the instruction"
         )
         self.cfg_scale = float(self.model_cfg.get("cfg") or self.model_cfg.get("text_cfg_scale") or 0.0)
-        self.base_seed = int(self.model_cfg.get("seed") or 0)
+        self.base_seed = int(self.model_cfg.get("inference_seed") or 0)
 
         # Camera name candidates: X-WAM views are sorted -> head/left/right.
         self.view_candidates = {
@@ -197,6 +199,7 @@ class Model(ModelPolicy):
                 sys.path.insert(0, path)
         from evaluation.deploy_policy import get_model as _get_model
 
+        self.model_cfg["exp_path"] = str(self.model_cfg.get("exp_path") or policy_checkpoint(model_cfg, __file__))
         self.policy = _get_model(self.model_cfg)
         if not self.policy.has_right_arm and self.num_arms == 2:
             raise ValueError("Checkpoint is single-arm but env_cfg is dual-arm.")
@@ -257,48 +260,41 @@ class Model(ModelPolicy):
     # ------------------------------------------------------------------
     # XPolicyLab protocol
     # ------------------------------------------------------------------
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
 
-    def update_obs_batch(self, obs_list):
-        if isinstance(obs_list, dict):
-            obs_list = [obs_list]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        obs_list = [named_observation(obs) for obs in obs_list]
         if not obs_list:
-            raise ValueError("update_obs_batch received an empty observation list.")
+            raise ValueError("update_obs received an empty observation list.")
         self._batch = {}
         self._order = []
-        for index, obs in enumerate(obs_list):
-            env_idx = int(obs.get("env_idx", index))
+        for env_idx, obs in zip(env_ids, obs_list, strict=True):
             self._batch[env_idx] = self._encode_obs(obs)
             self._order.append(env_idx)
 
-    def get_action(self):
-        env_idx = self._order[0] if self._order else 0
-        return self.get_action_batch([env_idx])[0]
-
-    def get_action_batch(self, env_idx_list=None):
-        if env_idx_list is None:
-            env_idx_list = list(self._order)
-        elif isinstance(env_idx_list, np.ndarray):
-            env_idx_list = env_idx_list.reshape(-1).tolist()
-        elif isinstance(env_idx_list, (int, np.integer)):
-            env_idx_list = [int(env_idx_list)]
+    def get_action(self, env_ids=None):
+        if env_ids is None:
+            env_ids = list(self._order)
+        elif isinstance(env_ids, np.ndarray):
+            env_ids = env_ids.reshape(-1).tolist()
+        elif isinstance(env_ids, (int, np.integer)):
+            env_ids = [int(env_ids)]
         else:
-            env_idx_list = list(env_idx_list)
+            env_ids = list(env_ids)
 
         if not self._batch:
             raise ValueError("No observation available. Call update_obs(_batch) before get_action.")
 
-        env_idx_list = [int(e) for e in env_idx_list]
-        encoded = [self._batch[e] for e in env_idx_list]
+        env_ids = [int(e) for e in env_ids]
+        encoded = [self._batch[e] for e in env_ids]
 
         if self.allow_dummy_policy or self.policy is None:
             actions_batch = [self._zero_actions() for _ in encoded]
         else:
-            actions_batch = self._infer_batch(encoded, env_idx_list)
+            actions_batch = self._infer_batch(encoded, env_ids)
 
         self._step_id += 1
-        return actions_batch
+        return action_chunks(actions_batch)
 
     def reset(self):
         self._step_id = 0
@@ -401,5 +397,3 @@ class Model(ModelPolicy):
         for arm in range(self.num_arms):
             identity[arm * _PROPRIO_ARM_DIM + 3] = 1.0  # quat w = 1
         return self._poses_to_action_dicts(np.tile(identity, (n, 1)))
-
-

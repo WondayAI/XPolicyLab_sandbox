@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, named_observation, action_chunks
 import os
 from pathlib import Path
 from typing import Any
@@ -126,18 +127,18 @@ def _parse_history_per_view(value: Any, *, history_size: int, num_views: int = 3
 
 
 from XPolicyLab.policy_template import ModelPolicy
-from XPolicyLab.utils.process_data import get_robot_action_dim_info
 from .checkpoint import resolve_assets
 
 
 class Model(ModelPolicy):
     """Model-server interface matching RoboDojo's websocket protocol."""
+    max_num_envs = None
 
     def __init__(self, cfg: dict[str, Any]):
         cfg = dict(cfg)
         if cfg.get("action_type", "ee") != "ee" or cfg.get("env_cfg_type", "arx_x5") != "arx_x5":
             raise ValueError("This checkpoint supports RoboDojo arx_x5 with action_type=ee only")
-        dims = get_robot_action_dim_info(cfg.get("env_cfg_type", "arx_x5"))
+        dims = policy_dimensions(cfg)
         if len(dims["arm_dim"]) != 2 or dims["ee_dim"] != [1, 1]:
             raise ValueError(f"Unsupported robot dimensions: {dims}")
         assets = resolve_assets(cfg)
@@ -290,16 +291,12 @@ class Model(ModelPolicy):
         self._latest_env_idx_list = [0]
         return "Era0 RoboDojo adapter reset"
 
-    def update_obs(self, obs: dict[str, Any]):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list: list[dict[str, Any]] | None = None, **kwargs):
-        # Accept both the positional RPC value and the keyword RPC form.
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        obs_list = [named_observation(obs) for obs in obs_list]
         if obs_list is None:
-            obs_list = kwargs.get("obs")
-        if obs_list is None:
-            raise ValueError("update_obs_batch requires an observation list")
-        self._latest_env_idx_list = [int(obs.get("env_idx", i)) for i, obs in enumerate(obs_list)]
+            raise ValueError("update_obs requires an observation list")
+        self._latest_env_idx_list = env_ids
         for env_idx, obs in zip(self._latest_env_idx_list, obs_list):
             batch = encode_obs(obs)
             self._obs_by_env[env_idx] = batch
@@ -341,26 +338,18 @@ class Model(ModelPolicy):
             valid = [False] * pad_size + valid
         return result.unsqueeze(0), valid
 
-    @torch.no_grad()
-    def get_action(self, **kwargs):
+    def get_action(self, env_ids=None):
         if not self._obs_by_env:
             raise AssertionError("update_obs must be called before get_action")
-        return self._infer_chunk(self._latest_env_idx_list[0])
-
-    def get_action_batch(self, env_idx_list=None, **kwargs):
-        if not self._obs_by_env:
-            raise AssertionError("update_obs_batch must be called before get_action_batch")
-        if env_idx_list is None:
-            env_idx_list = kwargs.get("obs")
-        if env_idx_list is None:
-            env_idx_list = self._latest_env_idx_list
-        elif isinstance(env_idx_list, np.ndarray):
-            env_idx_list = env_idx_list.reshape(-1).tolist()
-        elif isinstance(env_idx_list, (int, np.integer)):
-            env_idx_list = [int(env_idx_list)]
+        if env_ids is None:
+            env_ids = self._latest_env_idx_list
+        elif isinstance(env_ids, np.ndarray):
+            env_ids = env_ids.reshape(-1).tolist()
+        elif isinstance(env_ids, (int, np.integer)):
+            env_ids = [int(env_ids)]
         else:
-            env_idx_list = list(env_idx_list)
-        return [self._infer_chunk(int(env_idx)) for env_idx in env_idx_list]
+            env_ids = list(env_ids)
+        return action_chunks([self._infer_chunk(int(env_idx)) for env_idx in env_ids])
 
     @torch.no_grad()
     def _infer_chunk(self, env_idx: int):

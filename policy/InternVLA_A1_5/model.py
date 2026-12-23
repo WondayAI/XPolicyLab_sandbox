@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action
 import os
 import sys
 from pathlib import Path
@@ -26,11 +27,6 @@ for _path in (str(_XPOLICYLAB_PARENT), str(_LEROBOT_SRC)):
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 
 from lerobot.configs.policies import PreTrainedConfig
 from lerobot.dataset_schemas import get_schema
@@ -142,7 +138,7 @@ def encode_obs(observation, action_type, robot_action_dim_info, default_prompt):
             extract_image(observation, ["cam_right_wrist", "right_camera", "right_wrist", "wrist_right"])
         ),
     }
-    state = pack_robot_state(observation, action_type, robot_action_dim_info, source_type="obs").astype(np.float32)
+    state = pack_observation(observation, action_type, robot_action_dim_info).astype(np.float32)
     prompt = resolve_prompt(observation, default_prompt)
     return {"images": images, "state": state, "prompt": prompt}
 
@@ -238,6 +234,8 @@ def invert_action_reorder(
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         self.task_name = self.model_cfg.get("task_name", "default_task")
@@ -245,8 +243,7 @@ class Model(ModelPolicy):
         if self.action_type != "joint":
             raise ValueError("InternVLA-A1.5 in XPolicyLab currently supports only action_type='joint'.")
 
-        env_cfg = self.model_cfg.get("env_cfg") or self.model_cfg.get("env_cfg_type")
-        self.robot_action_dim_info = self._load_robot_action_dim_info(env_cfg)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.default_prompt = self.model_cfg.get("prompt", self.task_name)
 
         self.device = self._get_device(self.model_cfg.get("device", "cuda"))
@@ -279,33 +276,6 @@ class Model(ModelPolicy):
         if requested.type == "cuda" and not torch.cuda.is_available():
             return torch.device("cpu")
         return requested
-
-    def _load_robot_action_dim_info(self, env_cfg):
-        # setup_eval_policy_server.sh always overrides env_cfg_type (arg 4), so
-        # a missing value means the server was launched off the bare deploy.yml,
-        # where the key is null. Fail loudly: silently defaulting to arx_x5
-        # would mis-pack the robot state for any non-14-dim-dual-arm robot
-        # without raising anywhere.
-        if env_cfg is None:
-            raise ValueError(
-                "env_cfg_type is not set. Launch through setup_eval_policy_server.sh "
-                "(which passes it as arg 4), or supply env_cfg_type via --overrides "
-                "or deploy.yml."
-            )
-        try:
-            return get_robot_action_dim_info(env_cfg)
-        except (FileNotFoundError, KeyError, OSError):
-            # Fallback: when env_cfg/*.yml is absent (e.g. running from the
-            # lerobot_lab copy without a RoboDojo env_cfg tree), look up
-            # XPolicyLab/utils/robot/_robot_info.json using env_cfg as the key,
-            # matching get_action_dim.sh semantics.
-            import json
-            robot_info_path = _XPOLICYLAB_PARENT / "XPolicyLab" / "utils" / "robot" / "_robot_info.json"
-            if robot_info_path.exists():
-                info = json.loads(robot_info_path.read_text(encoding="utf-8"))
-                if env_cfg in info:
-                    return info[env_cfg]
-            raise
 
     def _build_policy_and_transforms(self):
         config = PreTrainedConfig.from_pretrained(self.ckpt_dir)
@@ -369,11 +339,9 @@ class Model(ModelPolicy):
         self._latest_obs = None
         self._latest_env_idx_list = [0]
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
-        self._latest_env_idx_list = [obs.get("env_idx", index) for index, obs in enumerate(obs_list)]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        self._latest_env_idx_list = env_ids
         encoded_obs_list = [
             encode_obs(obs, self.action_type, self.robot_action_dim_info, self.default_prompt) for obs in obs_list
         ]
@@ -448,18 +416,14 @@ class Model(ModelPolicy):
 
         return action_pred.detach().cpu().float().numpy()
 
-    def get_action(self, **kwargs):
-        action_list = self.get_action_batch(env_idx_list=[self._latest_env_idx_list[0]], **kwargs)
-        return action_list[0]
-
-    def get_action_batch(self, env_idx_list=None, **kwargs):
-        env_idx_list = env_idx_list or self._latest_env_idx_list
+    def get_action(self, env_ids=None):
+        env_ids = self._latest_env_idx_list if env_ids is None else env_ids
         action_list = []
-        for env_idx in env_idx_list:
+        for env_idx in env_ids:
             raw_actions = self.infer(env_idx)
             action_list.append(
-                unpack_robot_state(
-                    raw_actions, self.action_type, self.robot_action_dim_info, source_type="obs"
+                unpack_action(
+                    raw_actions, self.action_type, self.robot_action_dim_info
                 )
             )
         return action_list

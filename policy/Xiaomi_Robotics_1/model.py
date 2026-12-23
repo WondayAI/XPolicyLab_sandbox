@@ -43,6 +43,7 @@ slots, so joint targets cannot be recovered from the model output.
 
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import named_observation, action_chunks
 import os
 import sys
 from typing import Any
@@ -189,6 +190,8 @@ def _ee_pose_mibot_to_sim(
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg: dict[str, Any]):
         self.model_cfg = model_cfg
         self.action_type = model_cfg.get("action_type", "ee")
@@ -611,25 +614,19 @@ class Model(ModelPolicy):
     # ModelPolicy interface
     # ------------------------------------------------------------------
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        obs_list = [named_observation(obs) for obs in obs_list]
+        self._encoded_obs_list = {i: self._encode_observation(obs)
+                                  for i, obs in zip(env_ids, obs_list, strict=True)}
 
-    def update_obs_batch(self, obs_list):
-        self._encoded_obs_list = [self._encode_observation(obs) for obs in obs_list]
-
-    def get_action(self, **kwargs):
+    def get_action(self, env_ids=None):
         if not self._encoded_obs_list:
             raise AssertionError(
                 "[Xiaomi_Robotics_1] Call update_obs before get_action."
             )
-        return self._predict_action_chunks(self._encoded_obs_list[:1])[0]
-
-    def get_action_batch(self, env_idx_list=None, **kwargs):
-        if not self._encoded_obs_list:
-            raise AssertionError(
-                "[Xiaomi_Robotics_1] Call update_obs_batch before get_action_batch."
-            )
-        return self._predict_action_chunks(self._encoded_obs_list)
+        ids = list(self._encoded_obs_list) if env_ids is None else env_ids
+        return action_chunks(self._predict_action_chunks([self._encoded_obs_list[i] for i in ids]))
 
     def _predict_action_chunks(
         self, encoded_obs_list: list[dict[str, Any]]

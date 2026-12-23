@@ -1,1 +1,1 @@
-"""XPolicyLab adapter for the ME-Dex-1.0 RoboTwin policy."""
+from .model import Model as Policy

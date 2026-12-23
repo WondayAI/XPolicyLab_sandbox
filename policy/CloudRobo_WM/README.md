@@ -41,18 +41,14 @@ See [training launch](posttrain/README.md#training-launch) for the required envi
 
 ## Evaluation
 
-`eval.sh` uses the official XPolicyLab online client integration: it delegates through XPolicyLab's `utils/setup_env_client.sh`, sets `expert_check=true`, and supports the standard debug mode. Install inside the official RoboTwin workspace and use the current XPolicyLab and RoboTwin environment setup.
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. This adapter requires `NUM_ENVS=1`.
 
 ```bash
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
-  <policy_gpu_id> <env_gpu_id> <policy_env_or_python> <eval_env_conda_env>
-
-CLOUDROBO_TASK_CONFIG=demo_clean CLOUDROBO_INSTRUCTION_TYPE=seen CLOUDROBO_TEST_NUM=100 \
-EVAL_ENV_TYPE=sim bash eval.sh RoboTwin adjust_bottle /models/cloudrobo-wm arx_x5 joint 0 \
-  0 1 auto robotwin
+cd XPolicyLab/policy/CloudRobo_WM
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
+  <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
 ```
 
-`auto` selects `source_inference/.venv/bin/python`; the policy environment also accepts `active`, an interpreter/environment path, or a Conda name. Random/unseen uses `CLOUDROBO_TASK_CONFIG=demo_randomized CLOUDROBO_INSTRUCTION_TYPE=unseen`. `ROBOTWIN_EVAL_ARGS_FILE` follows the official client convention; when present it supplies the task profile/count settings instead of those environment variables. One environment per server is supported (`eval_batch=false`). The CLI scene seed is 0; model inference seed is separately fixed to 42. Depth/point-map inputs are zero; RGB remains active. For faster evaluation, we provide the independent saved-input entrypoint called **`eval_fixed.sh`** .
 ## Results
 The completed evaluation contains 50 tasks × 100 frozen trials per profile, with all successes and failures included:
 

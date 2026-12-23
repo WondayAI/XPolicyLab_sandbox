@@ -7,6 +7,7 @@ state packing helpers. No simulator or robot execution occurs here.
 
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action
 import copy
 import hashlib
 import json
@@ -49,18 +50,13 @@ class PrismWAMAdapter:
             )
         if self.args.get("action_type") != "joint":
             raise ValueError("These checkpoints require action_type=joint.")
-        from XPolicyLab.utils.process_data import (
-            get_robot_action_dim_info,
-            pack_robot_state,
-            unpack_robot_state,
-        )
 
-        self._pack_state = pack_robot_state
-        self._unpack_action = unpack_robot_state
+        self._pack_state = pack_observation
+        self._unpack_action = unpack_action
         self.robot_info = copy.deepcopy(
             robot_info
             if robot_info is not None
-            else get_robot_action_dim_info(self.args["env_cfg_type"])
+            else policy_dimensions(self.args)
         )
         arms, grippers = self.robot_info["arm_dim"], self.robot_info["ee_dim"]
         if (
@@ -244,7 +240,7 @@ class PrismWAMAdapter:
         if not isinstance(instruction, str) or not instruction.strip():
             raise ValueError("Observation must provide a nonempty instruction string.")
         state = np.asarray(
-            self._pack_state(obs, "joint", self.robot_info, source_type="obs"),
+            self._pack_state(obs, "joint", self.robot_info),
             dtype=np.float32,
         )
         if state.shape != (self.native_dimension,) or not np.isfinite(state).all():
@@ -271,17 +267,10 @@ class PrismWAMAdapter:
         history.append(rgb, step=history.step + 1)
         self.observations[env_id] = prepared
 
-    def update_obs(self, obs):
-        """Consume one already decoded observation at an executed-action boundary."""
-        env_id = int(obs.get("env_idx", 0))
-        self._store_observation(*self._prepare_observation(obs), env_id)
-        self._single_env_id = env_id
-
-    def update_obs_batch(self, obs_list):
+    def update_obs(self, obs_list, ids):
         """Update only the supplied active environments without discarding others."""
         if not obs_list:
-            raise ValueError("update_obs_batch requires a nonempty observation list.")
-        ids = [int(obs["env_idx"]) for obs in obs_list]
+            raise ValueError("update_obs requires a nonempty observation list.")
         if len(ids) != len(set(ids)):
             raise ValueError("Duplicate env_idx values in an observation batch.")
         # Validate the whole batch before advancing any history. A malformed
@@ -319,13 +308,9 @@ class PrismWAMAdapter:
             actions[: self.policy.replan_steps].numpy(),
             "joint",
             self.robot_info,
-            source_type="obs",
         )
 
-    def get_action(self):
-        return self._get_action(self._single_env_id)
-
-    def get_action_batch(self, env_idx_list=None):
+    def get_action(self, env_idx_list=None):
         ids = self.active_env_ids if env_idx_list is None else list(env_idx_list)
         if not ids or len(ids) != len(set(ids)):
             raise ValueError("Expected nonempty unique active environment indices.")

@@ -1,13 +1,7 @@
 # Hy-Embodied-0.5-VLA policy deployment config (XPolicyLab / RoboDojo).
 policy_name: Hy_Embodied_05_VLA
-protocol: ws
-host: localhost
-bench_name: null
-task_name: null
-env_cfg_type: null      # arx_x5 (-> dual_x5, dual-arm) for RoboDojo
 action_type: ee
-seed: null
-eval_batch: false
+checkpoint_seed: 0
 
 # --- Model location ---
 # hy_root: the Hy-Embodied / Hy-VLA source tree (provides the `hy_vla` package + the
@@ -58,9 +52,6 @@ history_cadence: chunk
 img_history_size: 6
 img_history_interval: 20
 
-# Policy server uses the Hy-Embodied uv venv (torch + HunYuanVLMoT fork +
 # flash_attn). "uv" -> read this path; relative paths resolve against the
 # policy dir. Run `bash install.sh` to create the venv.
 policy_uv_env_path: Hy-Embodied-0.5-VLA
-
-port: 6000

@@ -11,6 +11,7 @@ adapter feeds it the observations the client sends and returns its rows as XPoli
 
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, named_observation, action_chunks
 import warnings
 from pathlib import Path
 
@@ -18,7 +19,6 @@ import torch
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.policy.SANA_Robot import robodojo, runtime
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
-from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
 TAG = "[SANA_Robot]"
 POLICY_DIR = Path(__file__).resolve().parent
@@ -29,17 +29,18 @@ SEED_STRIDE = 1_000_003
 
 class Model(ModelPolicy):
     """SANA-Robot-AR or SANA-Robot-base served to one environment."""
+    max_num_envs = 1
 
     def __init__(self, model_cfg):
         super().__init__()
         self.model_cfg = dict(model_cfg)
         self.action_type = str(model_cfg["action_type"])
         self.env_cfg_type = model_cfg["env_cfg_type"]
-        self.seed = model_cfg.get("seed")
+        self.seed = model_cfg.get("inference_seed")
 
         if self.action_type not in robodojo.ACTION_TYPES:
             raise ValueError(f"action_type must be one of {robodojo.ACTION_TYPES}, got {self.action_type!r}")
-        robodojo.check_robot(get_robot_action_dim_info(self.env_cfg_type))
+        robodojo.check_robot(policy_dimensions(model_cfg))
         self.world_from_base = robodojo.root_transforms(model_cfg.get("robot_root_poses"))
 
         checkpoint = resolve_checkpoint_root(model_cfg, POLICY_DIR / "checkpoints", policy_dir=POLICY_DIR)
@@ -64,7 +65,9 @@ class Model(ModelPolicy):
             flush=True,
         )
 
-    def update_obs(self, obs):
+    def update_obs(self, obs_list, env_ids=None):
+        obs, = obs_list
+        obs = named_observation(obs)
         self._obs = obs
         if self._step is None:
             return
@@ -72,18 +75,12 @@ class Model(ModelPolicy):
         if self._step % self._runner.controller.frame_stride == 0:
             self._runner.push_frame(*self._frame(obs))
 
-    def update_obs_batch(self, obs_list):
-        obs_list = [obs_list] if isinstance(obs_list, dict) else list(obs_list)
-        if len(obs_list) != 1:
-            raise ValueError(f"SANA_Robot serves one environment (eval_batch: false), got {len(obs_list)}")
-        self.update_obs(obs_list[0])
-
     def _frame(self, obs) -> tuple:
         """Return what the runner reads of an observation: the frame of every camera and the robot row [80]."""
         images = robodojo.camera_images(obs["vision"], self.cameras)
         return images, robodojo.state_row(obs["state"])
 
-    def get_action(self):
+    def get_action(self, env_ids=None):
         if self._obs is None:
             raise RuntimeError("SANA_Robot needs an observation before get_action")
         if self._step is None:
@@ -105,12 +102,7 @@ class Model(ModelPolicy):
             + (f", generated in {generate[-1]:.0f} ms" if generate else ""),
             flush=True,
         )
-        return robodojo.actions_from_rows(plan.targets, self.action_type, self.world_from_base)
-
-    def get_action_batch(self, env_idx_list=None):
-        if env_idx_list is not None and len(list(env_idx_list)) != 1:
-            raise ValueError(f"SANA_Robot serves one environment (eval_batch: false), got {env_idx_list}")
-        return [self.get_action()]
+        return action_chunks([robodojo.actions_from_rows(plan.targets, self.action_type, self.world_from_base)])
 
     def _open_episode(self, obs):
         """Start the runner on the first observation of an episode and return the plan of its first chunk."""

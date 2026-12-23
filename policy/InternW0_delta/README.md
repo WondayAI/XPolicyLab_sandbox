@@ -72,28 +72,13 @@ INTERNW0_TRAIN_OVERRIDES="max_steps=1000 save_every=500" \
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. Set `NUM_ENVS` to select the number of parallel slots.
+
 ```bash
-cd policy/InternW0_delta
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
+cd XPolicyLab/policy/InternW0_delta
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
   <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
-
-# Released weights: checkpoints/robodojo.pt (no matching run directory)
-bash eval.sh RoboDojo stack_bowls robodojo arx_x5 joint 0 0 0 internw0-delta <eval_env_conda_env>
-
-# The training run above
-bash eval.sh RoboDojo stack_bowls stack_bowls arx_x5 joint 0 0 0 internw0-delta <eval_env_conda_env>
 ```
-
-`ckpt_name` is the short run name (`stack_bowls` → `checkpoints/RoboDojo-stack_bowls-arx_x5-joint-<seed>/`) or the full run-directory name. Inside that directory the server loads `checkpoints/weights/slot_*.pt` from `weights_manifest.json` (`latest`), else the newest slot. A run directory with no slots is an error. If no run directory exists, evaluation uses `checkpoints/robodojo.pt`. `WAM_CHECKPOINT_PATH` overrides both. Normalization stays `config/dataset_stats.json` (same JSON as upstream `assets/stats/robodojo.json`).
-
-Offline wiring check, no weights:
-
-```bash
-EVAL_ENV_TYPE=debug WAM_ALLOW_DUMMY_POLICY=true \
-  bash eval.sh RoboDojo stack_bowls robodojo arx_x5 joint 0 0 0 internw0-delta base
-```
-
-Leave `EVAL_ENV_TYPE` unset or set `EVAL_ENV_TYPE=sim` for RoboDojo simulation. For split-machine deployment via `setup_eval_policy_server.sh` / `setup_eval_env_client.sh`, follow the [Deployment Flow](../../README.md#-deployment-flow).
 
 ## Model Assets
 
@@ -121,7 +106,7 @@ Adapter-specific `deploy.yml` keys, resolved from this directory:
 - Inference contract (keep the defaults to match the reported result): `device`, `mixed_precision`, `action_horizon`, `replan_steps`, `num_inference_steps`, `action_hz`, `text_cfg_scale`, `negative_prompt`, `rand_device`, `tiled`.
 - `timing_enabled`, `default_instruction` (used when an observation has no instruction), `allow_dummy_policy`.
 
-`setup_eval_policy_server.sh` environment overrides:
+`eval.sh` environment overrides:
 
 | Variable | Override |
 | --- | --- |

@@ -17,37 +17,13 @@ Install RoboTwin separately in `<robotwin_env>` following its official instructi
 
 ## Evaluation
 
-Download the ME-Dex-1.0 checkpoint and the Wan2.2 assets:
-
-```bash
-CHECKPOINT_DIR=checkpoints/ME-Dex-1.0-RoboTwin-Clean2Random-Leaderboard
-
-hf download liuxuetao/ME-Dex-1.0-RoboTwin-Clean2Random-Leaderboard \
-  --local-dir "${CHECKPOINT_DIR}"
-
-hf download Wan-AI/Wan2.2-TI2V-5B \
-  config.json Wan2.2_VAE.pth models_t5_umt5-xxl-enc-bf16.pth \
-  google/umt5-xxl/special_tokens_map.json \
-  google/umt5-xxl/spiece.model \
-  google/umt5-xxl/tokenizer.json \
-  google/umt5-xxl/tokenizer_config.json \
-  --local-dir "${CHECKPOINT_DIR}/wan"
-```
-
-Run the standard RoboTwin evaluation:
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. This adapter requires `NUM_ENVS=1`.
 
 ```bash
 cd XPolicyLab/policy/ME_Dex_1_0
-ROBOTWIN_TASK_CONFIG=demo_randomized \
-ROBOTWIN_TEST_NUM=100 \
-bash eval.sh RoboTwin adjust_bottle \
-  ME-Dex-1.0-RoboTwin-Clean2Random-Leaderboard \
-  arx_x5 joint 42 0 0 <policy_env> <robotwin_env>
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
+  <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
 ```
-
-Use `ROBOTWIN_TASK_CONFIG=demo_clean` for Clean evaluation. The checkpoint expects
-`input_color_order: bgr`. RoboTwin has no tactile observations, so the current tactile
-frame is set to zero while preserving the sensor support mask.
 
 ## Training
 

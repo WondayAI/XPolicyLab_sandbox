@@ -1,14 +1,8 @@
-# Basic experiment configuration (runtime overrides come from eval.sh via setup_eval_policy_server.sh)
 policy_name: OpenVLA_OFT
-protocol: ws
-bench_name: null
-task_name: null
 ckpt_name: null
 ckpt_setting: null
-env_cfg_type: null
 action_type: joint
-seed: null
-eval_batch: false
+checkpoint_seed: 0
 
 # Selects which `<run_id>--<step>_chkpt` to load (matches the training save step,
 # a multiple of finetune.sh save_freq, e.g. 10000). null = use the latest step.
@@ -35,6 +29,3 @@ unnorm_key: null
 # TFDS dataset name used during training. Leave null to derive `aloha_<ckpt_name>`
 # (train.sh default); set explicitly only if OPENVLA_TFDS_DATASET_NAME overrode it.
 tfds_dataset_name: null
-
-port: 6000
-host: localhost

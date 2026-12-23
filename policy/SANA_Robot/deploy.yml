@@ -1,16 +1,7 @@
 policy_name: SANA_Robot
-protocol: ws
-host: localhost
-port: null
-bench_name: null
-task_name: null
 ckpt_name: null
-env_cfg_type: null
-seed: null
-action_type: null
-gpu_id: null
-eval_batch: false
-request_timeout_s: 900
+action_type: ee
+checkpoint_seed: 0
 
 policy_type: ar
 sana_robot_root: null
@@ -38,3 +29,4 @@ device: cuda
 
 cameras: null
 robot_root_poses: null
+inference_seed: 0

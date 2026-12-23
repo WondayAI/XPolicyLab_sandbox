@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, named_observation, action_chunks
 import sys
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,6 @@ for _path in (str(_REPO_ROOT), str(_CUR_DIR), str(_XVLA_ROOT)):
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
-from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
 from xvla.models.modeling_xvla import XVLA
 from xvla.models.processing_xvla import XVLAProcessor
@@ -329,6 +329,8 @@ def action_chunk_to_ee_dict_list(action_chunk: np.ndarray):
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         self.task_name = self.model_cfg.get("task_name", "default_task")
@@ -337,8 +339,7 @@ class Model(ModelPolicy):
             raise ValueError("X-VLA in XPolicyLab currently supports only action_type='ee'.")
 
         self.default_prompt = self.model_cfg.get("prompt", self.task_name)
-        env_cfg = self.model_cfg.get("env_cfg") or self.model_cfg.get("env_cfg_type")
-        self.robot_action_dim_info = get_robot_action_dim_info(env_cfg) if env_cfg is not None else None
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self._latest_env_idx_list: list[int] = [0]
         self.observation_window: list[dict[str, Any]] | None = None
 
@@ -360,7 +361,7 @@ class Model(ModelPolicy):
             model_cfg.get("model_path"),
             model_cfg.get("checkpoint_path"),
         )
-        
+
         processor_path = None
         for candidate in candidate_paths:
             if (candidate / "preprocessor_config.json").exists():
@@ -408,14 +409,10 @@ class Model(ModelPolicy):
             ).to(self.device)
         return model
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
-        self._latest_env_idx_list = [
-            obs.get("env_idx", index) if isinstance(obs, dict) else index
-            for index, obs in enumerate(obs_list)
-        ]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        obs_list = [named_observation(obs) for obs in obs_list]
+        self._latest_env_idx_list = env_ids
         self.observation_window = [encode_obs(obs, self.default_prompt) for obs in obs_list]
 
     def infer(self, observation: dict[str, Any], steps: int | None = None):
@@ -444,21 +441,18 @@ class Model(ModelPolicy):
             action = self.model.generate_actions(**inputs, steps=denoise_steps)
         return action.squeeze(0).float().cpu().numpy()
 
-    def get_action(self, **kwargs):
-        action_list = self.get_action_batch(env_idx_list=[self._latest_env_idx_list[0]], **kwargs)
-        return action_list[0]
-
-    def get_action_batch(self, env_idx_list=None, **kwargs):
+    def get_action(self, env_ids=None):
         if self.observation_window is None:
-            raise AssertionError("update_obs or update_obs_batch first!")
+            raise AssertionError("update_obs first!")
 
-        env_idx_list = env_idx_list or self._latest_env_idx_list
+        env_ids = self._latest_env_idx_list if env_ids is None else env_ids
         action_list = []
-        for batch_index, _ in enumerate(env_idx_list):
+        for env_id in env_ids:
+            batch_index = self._latest_env_idx_list.index(env_id)
             encoded_obs = self.observation_window[batch_index]
             action_chunk = self.infer(encoded_obs)
             action_list.append(action_chunk_to_ee_dict_list(action_chunk))
-        return action_list
+        return action_chunks(action_list)
 
     def reset(self):
         self.observation_window = None

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action
 import sys
 from pathlib import Path
 from typing import Any
@@ -20,11 +21,6 @@ for _path in (str(_REPO_ROOT), str(_LEROBOT_SRC), str(_LEROBOT_ROOT)):
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import candidate_checkpoint_roots
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 
 from lerobot.policies.factory import get_policy_class, make_pre_post_processors
 from lerobot.utils.constants import OBS_STATE
@@ -136,11 +132,13 @@ def encode_obs(observation, action_type, robot_action_dim_info, default_prompt):
                 extract_image(observation, ["cam_right_wrist", "right_camera", "right_wrist", "wrist_right"])
             ),
         }
-        state = pack_robot_state(observation, action_type, robot_action_dim_info, source_type="obs").astype(np.float32)
+        state = pack_observation(observation, action_type, robot_action_dim_info).astype(np.float32)
         prompt = resolve_prompt(observation, default_prompt)
         return {"state": state, "images": images, "prompt": prompt}
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         self.task_name = self.model_cfg.get("task_name", "default_task")
@@ -148,8 +146,7 @@ class Model(ModelPolicy):
         if self.action_type != "joint":
             raise ValueError("SmolVLA in XPolicyLab currently supports only action_type='joint'.")
 
-        env_cfg = self.model_cfg.get("env_cfg") or self.model_cfg.get("env_cfg_type")
-        self.robot_action_dim_info = get_robot_action_dim_info(env_cfg) if env_cfg is not None else None
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.default_prompt = self.model_cfg.get("prompt") or self.task_name
         self.device = self._get_device(self.model_cfg.get("device", "cuda"))
         self.pretrained_path = self._resolve_pretrained_path_from_candidates()
@@ -321,11 +318,9 @@ class Model(ModelPolicy):
             },
         }
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
-        self._latest_env_idx_list = [int(obs.get("env_idx", index)) for index, obs in enumerate(obs_list)]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        self._latest_env_idx_list = env_ids
         encoded_obs_list = [
             encode_obs(obs, self.action_type, self.robot_action_dim_info, self.default_prompt) for obs in obs_list
         ]
@@ -392,24 +387,20 @@ class Model(ModelPolicy):
             raise AssertionError("update_obs must be called before get_action.")
         return self.infer_batch_payloads([payload])[0]
 
-    def get_action(self, **kwargs):
-        action_list = self.get_action_batch(env_idx_list=[self._latest_env_idx_list[0]], **kwargs)
-        return action_list[0]
-
-    def get_action_batch(self, env_idx_list=None, **kwargs):
-        if env_idx_list is None:
-            env_idx_list = self._latest_env_idx_list
+    def get_action(self, env_ids=None):
+        if env_ids is None:
+            env_ids = self._latest_env_idx_list
         else:
-            env_idx_list = [int(env_idx) for env_idx in env_idx_list]
+            env_ids = [int(env_idx) for env_idx in env_ids]
 
-        missing_envs = [env_idx for env_idx in env_idx_list if env_idx not in self._latest_payloads]
+        missing_envs = [env_idx for env_idx in env_ids if env_idx not in self._latest_payloads]
         if missing_envs:
             raise KeyError(f"Missing observations for env_idx: {missing_envs}")
 
-        payloads = [self._latest_payloads[env_idx] for env_idx in env_idx_list]
+        payloads = [self._latest_payloads[env_idx] for env_idx in env_ids]
         raw_action_batch = self.infer_batch_payloads(payloads)
         return [
-            unpack_robot_state(raw_actions, self.action_type, self.robot_action_dim_info, source_type="obs")
+            unpack_action(raw_actions, self.action_type, self.robot_action_dim_info)
             for raw_actions in raw_action_batch
         ]
 

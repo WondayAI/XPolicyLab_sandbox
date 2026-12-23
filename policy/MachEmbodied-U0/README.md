@@ -76,51 +76,13 @@ The adapter reconstructs the architecture from these configuration files and str
 
 ## Evaluation
 
-```bash
-cd /path/to/RoboDojo/XPolicyLab/policy/MachEmbodied-U0
-bash eval.sh RoboDojo stack_bowls /path/to/ME-U0-RoboDojo arx_x5 joint 0 0 1 me_u0 robodojo
-```
-
-The checkpoint argument can be an absolute directory or a name under this adapter's `checkpoints/`, resolved by XPolicyLab's shared checkpoint resolver. The policy environment argument also accepts an absolute Python executable path, such as `/path/to/policy-env/bin/python`. See the [common workflow](../../README.md#-common-workflow) for the standard argument order.
-
-For XPolicyLab's simulator-free debug client:
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. Set `NUM_ENVS` to select the number of parallel slots.
 
 ```bash
-EVAL_ENV_TYPE=debug bash eval.sh RoboDojo stack_bowls /path/to/ME-U0-RoboDojo arx_x5 joint 0 0 0 me_u0 base
+cd XPolicyLab/policy/MachEmbodied-U0
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
+  <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
 ```
-
-Use a current XPolicyLab checkout for encoded-image debug requests; image decoding belongs to the shared policy server. The adapter receives RGB arrays and performs no RGB/BGR channel swap.
-
-### Multiple machines
-
-Run the following on every machine, using one shared output directory. Replace
-`--node-rank 0` with each machine's rank, from 0 to 7. Each GPU pair runs one
-independent official `eval.sh` invocation; tasks and seeds are assigned across
-all 32 GPU pairs.
-
-```bash
-cd /path/to/RoboDojo/XPolicyLab/policy/MachEmbodied-U0
-ME_U0_POLICY_ENV=me_u0 ME_U0_SIM_ENV=robodojo \
-bash eval_distributed.sh \
-  --checkpoint /path/to/ME-U0-RoboDojo \
-  --output-root /path/to/evaluation/me_u0_robodojo \
-  --task-suite all --seeds 0,1,2 --eval-num native \
-  --num-nodes 8 --node-rank 0 \
-  --server-gpus 0,1,2,3 --sim-gpus 0,1,2,3 \
-  --num-inference-steps 12 --action-chunk-size 36
-```
-
-`--node-rank auto` claims a rank in the shared output directory. `--tasks` accepts
-a comma-separated task list instead of `--task-suite`; `--dry-run` writes the
-assignments without starting a server or simulator. Results retain RoboDojo's
-format under `results/RoboDojo`; logs are under `nodes/node_N/lanes/lane_N/tasks`.
-Re-running the same command skips task/seed invocations whose exit code is zero.
-
-For an existing simulator setup script, set `ME_U0_SIM_SETUP` to its absolute
-path. It is sourced only on the simulator side. `ME_U0_POLICY_ENV` also accepts
-an absolute Python executable; `ME_U0_SIM_ENV` accepts a conda environment
-prefix. Multi-machine evaluation does not use the ME-U0 repository's external
-policy-server launcher or its client installer.
 
 ## Configuration
 

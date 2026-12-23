@@ -158,42 +158,13 @@ Other supported overrides are `UNIWAM_OUTPUT_ROOT`, `UNIWAM_MAX_STEPS`,
 
 ## Evaluation
 
-The released
-[`Kosmos524/ola_sem`](https://www.modelscope.cn/models/Kosmos524/ola_sem/files)
-checkpoint can be used directly for evaluation. Its root must contain
-`config.json` beside `pytorch_model/mp_rank_00_model_states.pt`. This adapter
-validates `flow_source.mode=history`, `video_mode=gaussian`,
-`action_noise_std=0.02`, and `history_length=16` and evaluates with four
-denoising steps. The workflow below runs directly on a machine that already
-has a GPU.
-
-Set the shared model and simulator paths first:
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. This adapter requires `NUM_ENVS=1`.
 
 ```bash
-export UNIWAM_WAN_PATH=/path/to/Wan2.2-TI2V-5B
-export UNIWAM_VLM_PATH=/path/to/Qwen3-VL-2B-Instruct
-export UNIWAM_ROBOTWIN_ROOT=/path/to/RoboTwin
+cd XPolicyLab/policy/UniWAM
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
+  <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
 ```
-
-Choose `demo_clean` or `demo_randomized` and the number of valid episodes,
-then call the standard ten-argument `eval.sh` interface:
-
-```bash
-export EVAL_ENV_TYPE=sim
-export UNIWAM_ROBOTWIN_TASK_CONFIG=demo_clean
-export UNIWAM_TEST_NUM=100
-export UNIWAM_EVAL_VIDEO_LOG=false
-
-bash eval.sh RoboTwin hanging_mug \
-  /path/to/checkpoints/uniwam \
-  aloha_agilex joint 42 0 0 \
-  uniwam \
-  /path/to/robotwin-conda-env
-```
-
-Here `uniwam` is the policy conda environment and the final argument is the
-RoboTwin conda environment. Change `hanging_mug` to any RoboTwin 2.0 task name. `EVAL_ENV_TYPE=debug` instead uses XPolicyLab's synthetic
-debug client and does not measure RoboTwin task success.
 
 ## Configuration
 

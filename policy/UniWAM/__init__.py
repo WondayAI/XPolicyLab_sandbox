@@ -1,1 +1,1 @@
-"""XPolicyLab adapter for UniWAM."""
+from .model import Model as Policy

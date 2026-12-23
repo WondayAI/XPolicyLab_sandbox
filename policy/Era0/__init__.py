@@ -1,1 +1,1 @@
-"""Packaged Qwen3.5 history policy inference runtime."""
+from .model import Model as Policy

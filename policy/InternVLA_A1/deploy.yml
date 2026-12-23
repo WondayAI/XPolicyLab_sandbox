@@ -1,13 +1,5 @@
 # Basic experiment configuration
 policy_name: InternVLA_A1
-protocol: ws
-host: localhost
-bench_name: null
-task_name: null
-env_cfg: null
-env_cfg_type: null
-seed: null
-eval_batch: true
 
 checkpoint_num: 60000
 result_dir: "./results/InternVLA-A1/"
@@ -15,6 +7,7 @@ obs_transform_pipeline: null
 
 # Model / action configuration
 action_type: joint
+checkpoint_seed: 0
 prompt: null
 stats_key: unified_robot
 # Left null: model.py falls back to policy checkpoints/shared/<model> or the
@@ -29,5 +22,3 @@ action_mode: delta
 device: cuda
 dtype: float32
 decode_image_flag: false
-
-port: 6000

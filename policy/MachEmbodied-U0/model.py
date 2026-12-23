@@ -1,4 +1,5 @@
 """ME-U0 evaluation adapter for RoboDojo's ARX-X5 robot."""
+from XPolicyLab.utils.policy_io import policy_dimensions, named_observation, action_chunks
 from pathlib import Path
 import os
 import random
@@ -14,7 +15,6 @@ from omegaconf import OmegaConf
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
-from XPolicyLab.utils.process_data import get_robot_action_dim_info
 from leap.core.config import instantiate
 from leap.data.world_unified.metadata import metadata_by_dataset_from_config
 from leap.models.builder import load_pretrained_weights
@@ -26,16 +26,18 @@ from scripts.ME_U0.robodojo.robodojo_xpolicy_policy import (
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg):
         super().__init__()
         self.model_cfg = model_cfg
         if model_cfg["env_cfg_type"] != "arx_x5" or model_cfg["action_type"] != "joint":
             raise ValueError("This checkpoint supports arx_x5 joint actions only")
-        seed = int(model_cfg.get("seed") or 0)
+        seed = int(model_cfg.get("inference_seed") or 0)
         random.seed(seed)
         np.random.seed(seed)
         torch.manual_seed(seed)
-        dims = get_robot_action_dim_info(model_cfg["env_cfg_type"])
+        dims = policy_dimensions(model_cfg)
         self.widths = [width for pair in zip(dims["arm_dim"], dims["ee_dim"]) for width in pair]
         root = resolve_checkpoint_root(model_cfg, Path(__file__).parent / "checkpoints")
         cfg = OmegaConf.load(root / "config.yaml")
@@ -65,15 +67,11 @@ class Model(ModelPolicy):
         self.action_chunk_size = int(model_cfg.get("action_chunk_size", 36))
         self.reset()
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
-        self.indices = []
-        for i, obs in enumerate(obs_list):
-            index = int(obs.get("env_idx", i))
-            self.indices.append(index)
-            self.observations[index] = obs
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        obs_list = [named_observation(obs) for obs in obs_list]
+        self.observations = dict(zip(env_ids, obs_list, strict=True))
+        self.indices = env_ids
 
     def _predict(self, index):
         obs = self.observations[index]
@@ -97,12 +95,9 @@ class Model(ModelPolicy):
             result.append({key: value.copy() for key, value in zip(JOINT_STATE_KEYS, fields)})
         return result
 
-    def get_action(self):
-        return self._predict(self.indices[0])
-
-    def get_action_batch(self, env_idx_list=None):
-        indices = self.indices if env_idx_list is None else env_idx_list
-        return [self._predict(int(index)) for index in indices]
+    def get_action(self, env_ids=None):
+        indices = self.indices if env_ids is None else env_ids
+        return action_chunks([self._predict(int(index)) for index in indices])
 
     def reset(self):
         self.observations = {}

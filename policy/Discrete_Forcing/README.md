@@ -53,11 +53,13 @@ Use a new `ckpt_name` for each run.
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. Set `NUM_ENVS` to select the number of parallel slots.
+
 Run from `RoboTwin/XPolicyLab/policy/Discrete_Forcing`:
 
 ```bash
 # Evaluate one clean task.
-bash eval.sh RoboTwin <task_name> clean <env_cfg_type> joint 42 \
+bash eval.sh RoboTwin <task_name> clean <env_cfg_type> 42 \
   0 0 discrete_forcing <robotwin_env>
 ```
 

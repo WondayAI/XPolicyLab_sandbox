@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action
 import os
 import sys
 from pathlib import Path
@@ -23,11 +24,6 @@ from deployment.model_server.tools.image_tools import to_pil_preserve
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import candidate_checkpoint_roots
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 
 _CAMERA_CANDIDATES = {
     "cam_high": ["cam_high", "cam_head", "head_camera", "top_camera"],
@@ -106,7 +102,7 @@ def resize_image(image: np.ndarray, size: tuple[int, int]) -> np.ndarray:
 
 
 # Training (AgilexDataConfig / action_keys concat): L_j(6), R_j(6), L_g(1), R_g(1)
-# Deploy / LeRobot modality.json / pack_robot_state: L_j(6), L_g(1), R_j(6), R_g(1)
+# Deploy / LeRobot modality.json / pack_observation: L_j(6), L_g(1), R_j(6), R_g(1)
 def modality_layout_to_train_layout(x: np.ndarray) -> np.ndarray:
     x = np.asarray(x)
     return np.concatenate([x[..., 0:6], x[..., 7:13], x[..., 6:7], x[..., 13:14]], axis=-1)
@@ -269,12 +265,14 @@ def _checkpoint_run_dir(checkpoint_path: Path) -> Path:
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg: dict[str, Any]):
         self.model_cfg = dict(model_cfg)
         self.task_name = self.model_cfg.get("task_name", "default_task")
         self.action_type = self.model_cfg.get("action_type", "joint")
         self.env_cfg_type = self.model_cfg["env_cfg_type"]
-        self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.default_prompt = self.model_cfg.get("prompt") or self.task_name
         self.unnorm_key = self.model_cfg.get("unnorm_key")
         self.include_state = bool(self.model_cfg.get("include_state", _DEFAULT_INCLUDE_STATE))
@@ -324,11 +322,10 @@ class Model(ModelPolicy):
             "lang": resolve_prompt(observation, self.default_prompt),
         }
         if self.include_state:
-            state = pack_robot_state(
+            state = pack_observation(
                 observation,
                 self.action_type,
                 self.robot_action_dim_info,
-                source_type="obs",
             ).astype(np.float32)
             payload["state"] = modality_layout_to_train_layout(state).reshape(1, -1)
         return payload
@@ -342,39 +339,32 @@ class Model(ModelPolicy):
         )
         return train_layout_to_modality_layout(actions_train)
 
-    def update_obs(self, obs: dict[str, Any]) -> None:
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list: list[dict[str, Any]]) -> None:
-        self._latest_env_idx_list = [int(obs.get("env_idx", index)) for index, obs in enumerate(obs_list)]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        self._latest_env_idx_list = env_ids
         self._latest_payloads = {
             env_idx: self._encode_obs(obs)
             for env_idx, obs in zip(self._latest_env_idx_list, obs_list)
         }
 
-    def get_action(self, **kwargs: Any) -> list[dict[str, Any]]:
-        action_list = self.get_action_batch(env_idx_list=[self._latest_env_idx_list[0]], **kwargs)
-        return action_list[0]
-
-    def get_action_batch(self, env_idx_list: list[int] | None = None, **kwargs: Any) -> list[list[dict[str, Any]]]:
-        if env_idx_list is None:
-            env_idx_list = self._latest_env_idx_list
+    def get_action(self, env_ids=None):
+        if env_ids is None:
+            env_ids = self._latest_env_idx_list
         else:
-            env_idx_list = [int(env_idx) for env_idx in env_idx_list]
+            env_ids = [int(env_idx) for env_idx in env_ids]
 
-        missing_envs = [env_idx for env_idx in env_idx_list if env_idx not in self._latest_payloads]
+        missing_envs = [env_idx for env_idx in env_ids if env_idx not in self._latest_payloads]
         if missing_envs:
             raise KeyError(f"Missing observations for env_idx: {missing_envs}")
 
         results = []
-        for env_idx in env_idx_list:
+        for env_idx in env_ids:
             raw_actions = self._infer_payload(self._latest_payloads[env_idx])
             results.append(
-                unpack_robot_state(
+                unpack_action(
                     raw_actions,
                     self.action_type,
                     self.robot_action_dim_info,
-                    source_type="obs",
                 )
             )
         return results

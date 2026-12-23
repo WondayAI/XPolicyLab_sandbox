@@ -46,16 +46,16 @@ Training runs in `train_runs/<run>/` and exposes a standard checkpoint link at `
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. Set `NUM_ENVS` to select the number of parallel slots.
+
 ```bash
 cd XPolicyLab/policy/Xiaomi_Robotics_0
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
   <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
 
 # Example: evaluate a trained cotrain checkpoint on stack_bowls
-bash eval.sh RoboDojo stack_bowls RoboDojo-cotrain-arx_x5-ee-0 arx_x5 ee 0 0 0 mibot <eval_env_conda_env>
+bash eval.sh RoboDojo stack_bowls RoboDojo-cotrain-arx_x5-ee-0 arx_x5 0 0 0 mibot <eval_env_conda_env>
 ```
-
-`EVAL_ENV_TYPE=debug` runs the offline wiring check (no simulator); leave it unset or set `EVAL_ENV_TYPE=sim` for RoboDojo simulation. For split-machine deployment via `setup_eval_policy_server.sh` / `setup_eval_env_client.sh`, follow the [Deployment Flow](../../README.md#-deployment-flow).
 
 ## Configuration
 
@@ -74,7 +74,7 @@ Environment variables used by the adapter scripts:
 | `XR0_MAX_STEPS` | Optional training step count; default is `30000`. |
 | `XR0_SAVE_INTERVAL` | Optional checkpoint save interval; default is `5000`. |
 | `XR0_ASYNC_TRAIN` | Optional async-training switch; default is `false`. |
-| `DEPLOY_PROXY_HOST` / `DEPLOY_PROXY_PORT` | Optional HuggingFace/proxy settings used by the policy server. |
+| `DEPLOY_PROXY_HOST` / `DEPLOY_PROXY_PORT` | Optional HuggingFace/proxy settings used by the policy process. |
 | `HF_HUB_OFFLINE` / `TRANSFORMERS_OFFLINE` | Optional offline deploy switches. |
 
 ## Notes

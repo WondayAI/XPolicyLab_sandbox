@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, unpack_action, named_observation
 import os
 import sys
 from collections import deque
@@ -23,12 +24,7 @@ for _path in (str(_REPO_ROOT), str(_CUR_DIR), str(_RDT_ROOT), str(_RDT_ROOT / "m
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
-from XPolicyLab.utils.process_data import (
-    decode_image_bit,
-    encode_image_bit,
-    get_robot_action_dim_info,
-    unpack_robot_state,
-)
+from XPolicyLab.utils.process_data import decode_image_bit, encode_image_bit
 
 from .rdt.scripts.robodojo_model import create_model
 from .rdt.models.multimodal_encoder.t5_encoder import T5Embedder
@@ -96,7 +92,7 @@ def encode_obs(observation, default_prompt):
         ),
     }
 
-    state_dict = observation["state"]
+    state_dict = named_observation(observation)["state"]
     state = np.concatenate(
         [
             np.asarray(state_dict["left_arm_joint_state"], dtype=np.float32),
@@ -111,6 +107,8 @@ def encode_obs(observation, default_prompt):
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg):
         self.model_cfg = dict(model_cfg)
         self.task_name = self.model_cfg.get("task_name", "default_task")
@@ -119,7 +117,7 @@ class Model(ModelPolicy):
             raise ValueError("RDT-1b in XPolicyLab currently supports only action_type='joint'.")
 
         self.env_cfg = self.model_cfg.get("env_cfg") or self.model_cfg.get("env_cfg_type")
-        self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg) if self.env_cfg is not None else None
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.default_prompt = self.model_cfg.get("prompt", self.task_name)
 
         self.device = self._get_device(self.model_cfg.get("device", "cuda"))
@@ -298,7 +296,7 @@ class Model(ModelPolicy):
 
         return {
             "max_publish_step": int(self.model_cfg.get("max_publish_step", 10000)),
-            "seed": self.model_cfg.get("seed"),
+            "seed": self.model_cfg["inference_seed"],
             "ctrl_freq": int(self.model_cfg.get("ctrl_freq", 25)),
             "chunk_size": int(self.model_cfg.get("chunk_size", 64)),
             "config_path": paths["config_path"],
@@ -355,11 +353,9 @@ class Model(ModelPolicy):
         img_size = tuple(self.model_cfg.get("image_size", (640, 480)))
         return cv2.resize(img, img_size)
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
-        self._latest_env_idx_list = [obs.get("env_idx", index) for index, obs in enumerate(obs_list)]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        self._latest_env_idx_list = env_ids
         self._latest_encoded_obs_list = [encode_obs(obs, self.default_prompt) for obs in obs_list]
         if self.lang_embeddings is None:
             self._set_language_instruction(self._latest_encoded_obs_list[0]["prompt"])
@@ -416,16 +412,12 @@ class Model(ModelPolicy):
         actions = self.policy.step(proprio=proprio, images=images, text_embeds=self.lang_embeddings)
         return actions.squeeze(0).float().cpu().numpy()
 
-    def get_action(self, **kwargs):
-        action_list = self.get_action_batch(env_idx_list=[self._latest_env_idx_list[0]], **kwargs)
-        return action_list[0]
-
-    def get_action_batch(self, env_idx_list=None, **kwargs):
-        env_idx_list = env_idx_list or self._latest_env_idx_list
+    def get_action(self, env_ids=None):
+        env_ids = self._latest_env_idx_list if env_ids is None else env_ids
         action_list = []
-        for env_idx in env_idx_list:
+        for env_idx in env_ids:
             raw_actions = self.infer(self._observation_windows[env_idx])
-            action_list.append(unpack_robot_state(raw_actions, self.action_type, self.robot_action_dim_info, source_type="obs"))
+            action_list.append(unpack_action(raw_actions, self.action_type, self.robot_action_dim_info))
         return action_list
 
     def reset(self):

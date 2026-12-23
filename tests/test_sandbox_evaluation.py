@@ -39,7 +39,8 @@ class SandboxEvaluationTests(unittest.TestCase):
         self.assertTrue(issubclass(ModelPolicy, BasePolicy))
         self.assertEqual(BasePolicy.__abstractmethods__, {"__init__", "reset", "close"})
         self.assertFalse(issubclass(PolicyRunner("demo_agent").policy_class, ModelPolicy))
-        self.assertEqual(deploy.eval_one_episode.__module__, deploy.__name__)
+        from XPolicyLab.evaluation import model_loop
+        self.assertIs(deploy.eval_one_episode, model_loop.eval_one_episode)
         self.assertFalse(hasattr(deploy, "eval_episode"))
         self.assertFalse(hasattr(deploy, "eval_one_episode_batch"))
         for cls in (Model, PolicyManager):
@@ -201,7 +202,7 @@ class SandboxEvaluationTests(unittest.TestCase):
                 self.assertEqual(len(policy.get_action([2, 0])), 2)
 
     def test_examiner_rejects_wrong_robot_before_reset_and_releases_session(self):
-        args = Mock(benchmark="RoboTwin", task="align_blocks", robot="typo",
+        args = Mock(benchmark="RoboTwin", task="align_blocks", robot="typo", depth=False,
                     num_envs=1, max_steps=3, mode="sim", seed=0)
         with DemoSourceRobotEnv() as env, patch("XPolicyLab.evaluation.examiner.connect_rpc") as rpc:
             rpc.return_value.__enter__.return_value = env

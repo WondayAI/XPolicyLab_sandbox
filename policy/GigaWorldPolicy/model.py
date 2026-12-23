@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action
 import importlib
 import os
 import sys
@@ -29,11 +30,6 @@ from XPolicyLab.utils.checkpoint_resolver import (
     build_run_dir_name,
     candidate_checkpoint_roots,
     ckpt_name_is_path,
-)
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
 )
 
 
@@ -115,27 +111,11 @@ def _image_to_uint8_hwc(image: Any) -> np.ndarray:
     return np.ascontiguousarray(arr)
 
 
-def _manual_unpack_ee(packed_state: np.ndarray, robot_action_dim_info: dict[str, list[int]]) -> dict[str, np.ndarray]:
-    packed = np.asarray(packed_state, dtype=np.float32)
-    ee_dims = robot_action_dim_info["ee_dim"]
-    if len(ee_dims) == 1:
-        return {
-            "ee_pose": packed[:7],
-            "ee_joint_state": packed[7 : 7 + ee_dims[0]],
-        }
-    if len(ee_dims) == 2:
-        left_end = 7 + ee_dims[0]
-        right_pose_end = left_end + 7
-        return {
-            "left_ee_pose": packed[:7],
-            "left_ee_joint_state": packed[7:left_end],
-            "right_ee_pose": packed[left_end:right_pose_end],
-            "right_ee_joint_state": packed[right_pose_end : right_pose_end + ee_dims[1]],
-        }
-    raise ValueError(f"Unsupported arm count: {len(ee_dims)}")
 
 
 class Model(ModelPolicy):
+    max_num_envs = None
+
     def __init__(self, model_cfg: dict[str, Any]):
         self.model_cfg = dict(model_cfg)
         self.task_name = self.model_cfg.get("task_name") or ""
@@ -144,7 +124,7 @@ class Model(ModelPolicy):
         if not self.env_cfg_type:
             raise ValueError("env_cfg_type is required for GigaWorldPolicy.")
 
-        self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         self.xpolicylab_action_dim = self._packed_dim()
         self.model_state_dim = int(self.model_cfg.get("model_state_dim") or self.model_cfg.get("state_dim") or self.xpolicylab_action_dim)
         self.model_action_dim = int(self.model_cfg.get("model_action_dim") or self.model_cfg.get("action_dim") or self.xpolicylab_action_dim)
@@ -261,7 +241,7 @@ class Model(ModelPolicy):
         if dtype is None:
             raise ValueError(f"Unsupported dtype: {dtype_name}")
         device = str(self.model_cfg.get("device") or "cuda")
-        seed = int(self.model_cfg.get("sample_seed") or self.model_cfg.get("seed") or 42)
+        seed = int(self.model_cfg.get("sample_seed") or self.model_cfg.get("inference_seed") or 42)
 
         model_dict = inference_server.build_model(
             pretrained_path=str(model_id),
@@ -361,7 +341,7 @@ class Model(ModelPolicy):
         return str(value or self.task_name or "")
 
     def _encode_observation(self, obs: dict[str, Any]) -> dict[str, Any]:
-        state = pack_robot_state(obs, self.action_type, self.robot_action_dim_info, source_type="obs").astype(np.float32)
+        state = pack_observation(obs, self.action_type, self.robot_action_dim_info).astype(np.float32)
         state = _pad_or_trim_np(state, self.model_state_dim)
         return {
             "observation/image": self._extract_image(obs, list(self.view_candidates["left"])),
@@ -371,39 +351,33 @@ class Model(ModelPolicy):
             "prompt": self._extract_prompt(obs),
         }
 
-    def update_obs(self, obs):
-        self.update_obs_batch([obs])
-
-    def update_obs_batch(self, obs_list):
-        if isinstance(obs_list, dict):
-            obs_list = [obs_list]
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
         if not obs_list:
             self._latest_env_idx_list = []
             self._latest_observations = {}
             self._latest_observation = None
             return
-        self._latest_env_idx_list = [int(obs.get("env_idx", index)) for index, obs in enumerate(obs_list)]
+        self._latest_env_idx_list = env_ids
         self._latest_observations = {
             env_idx: self._encode_observation(obs) for env_idx, obs in zip(self._latest_env_idx_list, obs_list)
         }
         self._latest_observation = self._latest_observations[self._latest_env_idx_list[0]]
-    def get_action(self, env_idx_list=None):
-        return self.get_action_batch([self._latest_env_idx_list[0]])[0]
 
-    def get_action_batch(self, env_idx_list=None):
-        if env_idx_list is None:
-            env_idx_list = self._latest_env_idx_list
-        elif isinstance(env_idx_list, np.ndarray):
-            env_idx_list = env_idx_list.reshape(-1).tolist()
-        elif isinstance(env_idx_list, (int, np.integer)):
-            env_idx_list = [int(env_idx_list)]
+    def get_action(self, env_ids=None):
+        if env_ids is None:
+            env_ids = self._latest_env_idx_list
+        elif isinstance(env_ids, np.ndarray):
+            env_ids = env_ids.reshape(-1).tolist()
+        elif isinstance(env_ids, (int, np.integer)):
+            env_ids = [int(env_ids)]
         else:
-            env_idx_list = list(env_idx_list)
+            env_ids = list(env_ids)
         actions = []
-        for env_idx in env_idx_list:
-            obs = self._latest_observations.get(int(env_idx), self._latest_observation)
+        for env_idx in env_ids:
+            obs = self._latest_observations[int(env_idx)]
             if obs is None:
-                raise AssertionError("update_obs or update_obs_batch must be called before get_action.")
+                raise AssertionError("update_obs must be called before get_action.")
             actions.append(self._predict_action_sequence(obs))
         return actions
 
@@ -442,17 +416,7 @@ class Model(ModelPolicy):
         action_list = []
         for packed_action in packed_actions:
             packed_action = _pad_or_trim_np(packed_action, self.xpolicylab_action_dim)
-            if self.action_type == "ee":
-                action_list.append(_manual_unpack_ee(packed_action, self.robot_action_dim_info))
-            else:
-                action_list.append(
-                    unpack_robot_state(
-                        packed_action,
-                        self.action_type,
-                        self.robot_action_dim_info,
-                        source_type="obs",
-                    )
-                )
+            action_list.append(unpack_action(packed_action, self.action_type, self.robot_action_dim_info))
         return action_list
 
     def _delta_to_absolute_actions(self, packed_actions: np.ndarray, current_state: np.ndarray) -> np.ndarray:

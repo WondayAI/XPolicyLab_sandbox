@@ -7,12 +7,13 @@ import os
 import sys
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from omegaconf import DictConfig
 
 import torch
-from omegaconf import DictConfig, OmegaConf
 
-from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
 
 from ._adapter_base import StatefulWAMAdapter, as_bool, optional_float, optional_int
@@ -87,21 +88,9 @@ def compose_train_config(runtime_root: Path, task: str) -> DictConfig:
         return compose(config_name="train", overrides=[f"task={task}"])
 
 
-class Model(ModelPolicy):
+class Model(StatefulWAMAdapter):
     """XPolicyLab model adapter with one stateful WAM session per environment."""
 
-    __init__ = StatefulWAMAdapter.__init__
-    _adapt_obs = StatefulWAMAdapter._adapt_obs
-    _ingest = StatefulWAMAdapter._ingest
-    update_obs = StatefulWAMAdapter.update_obs
-    _session_for = StatefulWAMAdapter._session_for
-    update_obs_batch = StatefulWAMAdapter.update_obs_batch
-    _dummy_actions = StatefulWAMAdapter._dummy_actions
-    _predict = StatefulWAMAdapter._predict
-    get_action = StatefulWAMAdapter.get_action
-    get_action_batch = StatefulWAMAdapter.get_action_batch
-    get_timing_rollout = StatefulWAMAdapter.get_timing_rollout
-    reset = StatefulWAMAdapter.reset
 
     def _resolve_checkpoint(self) -> tuple[Path, Path | None]:
         """Weights file, plus the training run directory when there is one."""
@@ -128,6 +117,8 @@ class Model(ModelPolicy):
         return _require_file(checkpoint_path, "checkpoint_path"), run_dir
 
     def _load_real_policy(self) -> None:
+        from omegaconf import OmegaConf
+
         bench_name = str(self.model_cfg.get("bench_name") or SUPPORTED_BENCH)
         if bench_name != SUPPORTED_BENCH:
             raise ValueError(f"PICA_WAM supports bench_name={SUPPORTED_BENCH}, got {bench_name!r}")
@@ -222,7 +213,7 @@ class Model(ModelPolicy):
             replan_steps=self.replan_steps,
             num_inference_steps=int(self.model_cfg.get("num_inference_steps") or 10),
             sigma_shift=optional_float(self.model_cfg.get("sigma_shift")),
-            seed=optional_int(self.model_cfg.get("seed")),
+            seed=optional_int(self.model_cfg.get("inference_seed")),
             rand_device=str(self.model_cfg.get("rand_device") or "cpu"),
             tiled=as_bool(self.model_cfg.get("tiled", False)),
             timing_enabled=as_bool(self.model_cfg.get("timing_enabled", False)),
@@ -232,7 +223,6 @@ class Model(ModelPolicy):
             video_view_names=view_names,
         )
         self.session_factory = partial(RobotWinPolicySession, self.runtime, session_cfg)
-        self.session = self.session_factory()
         print(
             "[PICA_WAM] initialized "
             f"checkpoint={checkpoint_path} config={config_path} stats={stats_path} "

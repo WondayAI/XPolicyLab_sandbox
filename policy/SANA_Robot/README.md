@@ -84,19 +84,13 @@ bash train.sh RoboDojo cotrain arx_x5 ee 0 0,1,2,3,4,5,6,7
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. This adapter requires `NUM_ENVS=1`.
+
 ```bash
 cd XPolicyLab/policy/SANA_Robot
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
   <policy_gpu_id> <env_gpu_id> <policy_conda_env> <eval_env_conda_env>
-
-# Example: the released checkpoint on stack_bowls with end-effector actions
-bash eval.sh RoboDojo stack_bowls checkpoints/sana_robot_ar_robodojo arx_x5 ee 0 0 0 sana-robot <eval_env_conda_env>
-
-# Example: a run of train.sh
-bash eval.sh RoboDojo stack_bowls cotrain arx_x5 ee 0 0 0 sana-robot <eval_env_conda_env>
 ```
-
-`ckpt_name` may be the short run name, the full run-directory name, or a path to a checkpoint directory. `EVAL_ENV_TYPE=debug` runs the offline wiring check (no simulator); leave it unset or set `EVAL_ENV_TYPE=sim` for RoboDojo simulation. For split-machine deployment via `setup_eval_policy_server.sh` / `setup_eval_env_client.sh`, follow the [Deployment Flow](../../README.md#-deployment-flow).
 
 ## Configuration
 
@@ -126,7 +120,7 @@ Environment variables read by the scripts: `SANA_ROBOT_ROOT`, `SANA_REPO`, `SANA
 
 ## Notes
 
-- **One environment per server.** `eval_batch` stays `false`: a SANA-Robot-AR episode has its own memory.
+- **One environment per server.** `NUM_ENVS` stays `false`: a SANA-Robot-AR episode has its own memory.
 - **Every observation counts.** The policy reads every `video_frame_stride`-th frame of the episode, so the client must send the observation after each action it runs, as `deploy.py` does, and run every action of a chunk before asking for the next one.
 - **Actions.** `action_type=joint` returns the joint targets of the chunk; `action_type=ee` returns the flange pose `[x, y, z, qw, qx, qy, qz]` in the frame of the environment's `*_ee_pose`, through the arms' base poses. At the start of every episode the server prints how far the reported `*_ee_pose` is from the pose the policy reads; a gap of millimetres means `robot_root_poses` is not the simulator's.
 - **Video latents.** The frames are encoded by the `sana_robot` package's stream of SANA's causal LTX-2 VAE in bf16 while they arrive, which gives the latents of one encode of the whole video by that encoder. With `optimized: true` the package compiles the video encoder as well as the policy.

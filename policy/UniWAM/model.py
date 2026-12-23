@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, named_observation, action_chunks
 from pathlib import Path
 from typing import Any
 
@@ -8,7 +9,6 @@ import numpy as np
 
 from XPolicyLab.policy_template import ModelPolicy
 from XPolicyLab.utils.checkpoint_resolver import resolve_checkpoint_root
-from XPolicyLab.utils.process_data import get_robot_action_dim_info
 
 
 XPL_ROOT = Path(__file__).resolve().parents[2]
@@ -93,6 +93,8 @@ def unpack_joint_actions(
 
 
 class Model(ModelPolicy):
+    max_num_envs = 1
+
     def __init__(self, model_cfg: dict[str, Any]):
         self.model_cfg = dict(model_cfg)
         self.action_type = str(self.model_cfg["action_type"])
@@ -102,7 +104,7 @@ class Model(ModelPolicy):
         if self.env_cfg_type != "aloha_agilex":
             raise ValueError("UniWAM supports only env_cfg_type=aloha_agilex")
 
-        self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         action_dim = sum(self.robot_action_dim_info["arm_dim"]) + sum(
             self.robot_action_dim_info["ee_dim"]
         )
@@ -222,7 +224,9 @@ class Model(ModelPolicy):
             },
         }
 
-    def update_obs(self, obs: dict[str, Any]):
+    def update_obs(self, obs_list, env_ids=None):
+        obs, = obs_list
+        obs = named_observation(obs)
         native = self._native_observation(obs)
         self.policy.set_instruction(_instruction(obs))
         if self._has_observation:
@@ -231,24 +235,14 @@ class Model(ModelPolicy):
         self._has_observation = True
         self._last_obs = obs
 
-    def update_obs_batch(self, obs_list: list[dict[str, Any]]):
-        if len(obs_list) != 1:
-            raise NotImplementedError("UniWAM supports only single-environment inference")
-        self.update_obs(obs_list[0])
-
-    def get_action(self) -> list[dict[str, np.ndarray]]:
+    def get_action(self, env_ids=None):
         if not self._has_observation:
             raise RuntimeError("Call update_obs before get_action")
         actions = self.policy.get_action()
         result = unpack_joint_actions(actions, self.robot_action_dim_info)
         if len(result) != 16:
             raise ValueError(f"UniWAM must return a 16-step action chunk, got {len(result)}")
-        return result
-
-    def get_action_batch(self, env_idx_list=None):
-        if env_idx_list is not None and len(env_idx_list) != 1:
-            raise NotImplementedError("UniWAM supports only single-environment inference")
-        return [self.get_action()]
+        return action_chunks([result])
 
     def reset(self):
         self.policy.obs_cache.clear()

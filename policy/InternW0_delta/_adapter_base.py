@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action
 from typing import Any
 
 import numpy as np
 
 from XPolicyLab.policy_template import ModelPolicy
-from XPolicyLab.utils.process_data import (
-    get_robot_action_dim_info,
-    pack_robot_state,
-    unpack_robot_state,
-)
 
 
 def as_bool(value: Any) -> bool:
@@ -52,10 +48,6 @@ def rgb(value: Any, name: str) -> np.ndarray:
     return np.ascontiguousarray(image)
 
 
-def env_index(obs: dict[str, Any]) -> int:
-    if "env_idx" not in obs:
-        raise ValueError("Batched observations must carry env_idx")
-    return int(obs["env_idx"])
 
 
 def env_indices(value: Any) -> list[int]:
@@ -71,6 +63,7 @@ class StatefulWAMAdapter(ModelPolicy):
     Batched evaluation keeps one session per env_idx, so memory frames,
     pending actions and step counters never cross environments.
     """
+    max_num_envs = None
 
     def __init__(self, model_cfg: dict[str, Any]):
         self.model_cfg = dict(model_cfg)
@@ -79,7 +72,7 @@ class StatefulWAMAdapter(ModelPolicy):
         if self.action_type != "joint":
             raise ValueError("This checkpoint was trained for joint actions")
 
-        self.robot_action_dim_info = get_robot_action_dim_info(self.env_cfg_type)
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
         arm_dim = list(self.robot_action_dim_info.get("arm_dim", []))
         ee_dim = list(self.robot_action_dim_info.get("ee_dim", []))
         if arm_dim != [6, 6]:
@@ -97,10 +90,7 @@ class StatefulWAMAdapter(ModelPolicy):
         self.default_instruction = str(
             self.model_cfg.get("default_instruction") or "follow the instruction"
         )
-        self.last_obs: dict[str, Any] | None = None
-        self.last_instruction = self.default_instruction
         self.allow_dummy_policy = as_bool(self.model_cfg.get("allow_dummy_policy", False))
-        self.session = None
         self.session_factory = None
         self.env_sessions: dict[int, Any] = {}
         self.env_obs: dict[int, tuple[dict[str, Any], str]] = {}
@@ -120,12 +110,10 @@ class StatefulWAMAdapter(ModelPolicy):
 
     def _adapt_obs(self, obs: dict[str, Any]) -> dict[str, Any]:
         vision = obs["vision"]
-        state = pack_robot_state(
+        state = pack_observation(
             obs,
             self.action_type,
             self.robot_action_dim_info,
-            source_type="obs",
-            state_type="state",
         ).astype(np.float32)
         if state.shape != (self.action_dim,) or not np.isfinite(state).all():
             raise ValueError(
@@ -150,9 +138,6 @@ class StatefulWAMAdapter(ModelPolicy):
             session.update_obs(adapted)
         return adapted, instruction(obs, self.default_instruction)
 
-    def update_obs(self, obs):
-        self.last_obs, self.last_instruction = self._ingest(self.session, obs)
-
     def _session_for(self, env_idx: int):
         if self.allow_dummy_policy:
             return None
@@ -160,20 +145,19 @@ class StatefulWAMAdapter(ModelPolicy):
             self.env_sessions[env_idx] = self.session_factory()
         return self.env_sessions[env_idx]
 
-    def update_obs_batch(self, obs_list):
-        if isinstance(obs_list, dict):
-            obs_list = [obs_list]
-        order = env_indices([env_index(obs) for obs in obs_list])
+    def update_obs(self, obs_list, env_ids=None):
+        env_ids = list(range(len(obs_list))) if env_ids is None else list(env_ids)
+        order = env_ids
         if not order:
-            raise ValueError("update_obs_batch requires at least one observation")
+            raise ValueError("update_obs requires at least one observation")
         for env_idx, obs in zip(order, obs_list):
             self.env_obs[env_idx] = self._ingest(self._session_for(env_idx), obs)
         self.env_order = order
 
     def _dummy_actions(self) -> list[dict[str, np.ndarray]]:
         zeros = np.zeros((self.replan_steps, self.action_dim), dtype=np.float32)
-        return unpack_robot_state(
-            zeros, self.action_type, self.robot_action_dim_info, source_type="obs"
+        return unpack_action(
+            zeros, self.action_type, self.robot_action_dim_info
         )
 
     def _predict(self, session, observation: dict[str, Any], instruction_text: str):
@@ -195,21 +179,16 @@ class StatefulWAMAdapter(ModelPolicy):
             raise ValueError(f"WAM returned an invalid action chunk: {packed.shape}")
         for gripper in self.gripper_slices:
             packed[:, gripper] = np.clip(packed[:, gripper], 0.0, 1.0)
-        return unpack_robot_state(
-            packed, self.action_type, self.robot_action_dim_info, source_type="obs"
+        return unpack_action(
+            packed, self.action_type, self.robot_action_dim_info
         )
 
-    def get_action(self):
-        if self.last_obs is None:
-            raise ValueError("Call update_obs before get_action")
-        return self._predict(self.session, self.last_obs, self.last_instruction)
-
-    def get_action_batch(self, env_idx_list=None):
-        order = self.env_order if env_idx_list is None else env_indices(env_idx_list)
+    def get_action(self, env_ids=None):
+        order = self.env_order if env_ids is None else env_indices(env_ids)
         missing = [env_idx for env_idx in order if env_idx not in self.env_obs]
         if not order or missing:
             raise ValueError(
-                f"Call update_obs_batch before get_action_batch (missing env_idx: {missing})"
+                f"Call update_obs before get_action (missing env_idx: {missing})"
             )
         return [
             self._predict(self._session_for(env_idx), *self.env_obs[env_idx])
@@ -222,13 +201,10 @@ class StatefulWAMAdapter(ModelPolicy):
                 str(env_idx): session.get_timing_rollout()
                 for env_idx, session in sorted(self.env_sessions.items())
             }
-        return {} if self.session is None else self.session.get_timing_rollout()
+        return {}
 
     def reset(self):
-        self.last_obs = None
-        self.last_instruction = self.default_instruction
         self.env_obs.clear()
         self.env_order = []
-        for session in (self.session, *self.env_sessions.values()):
-            if session is not None:
-                session.reset_model()
+        for session in self.env_sessions.values():
+            session.reset_model()

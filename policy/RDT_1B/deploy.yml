@@ -1,12 +1,5 @@
 # Basic experiment configuration
 policy_name: RDT_1B
-protocol: ws
-host: localhost
-bench_name: null
-task_name: null
-env_cfg_type: null
-seed: null
-eval_batch: true
 
 checkpoint_num: null
 result_dir: "./results/RDT_1B/"
@@ -14,6 +7,7 @@ obs_transform_pipeline: null
 
 # Model / action configuration
 action_type: joint
+checkpoint_seed: 0
 prompt: null
 checkpoint_path: null
 model_path: null
@@ -26,5 +20,4 @@ chunk_size: 64
 image_size: [640, 480]
 device: cuda
 dtype: bfloat16
-
-port: 6000
+inference_seed: 0

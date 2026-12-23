@@ -22,25 +22,25 @@ No top-level `process_data.sh`. The adapter expects data in the format consumed 
 
 ## Training
 
-No top-level `train.sh` is provided for this adapter. Train with the upstream project recipe, then point `deploy.yml` `ckpt_name` at the exported checkpoint (for example `./checkpoints/pi05sf_jax_robodojo_v21_offcache/59999`). The model adapter also accepts `model_path` or `checkpoint_path` when launching the policy server directly.
+No top-level `train.sh` is provided for this adapter. Train with the upstream project recipe, then point `deploy.yml` `ckpt_name` at the exported checkpoint (for example `./checkpoints/pi05sf_jax_robodojo_v21_offcache/59999`). The model adapter also accepts `model_path` or `checkpoint_path` when launching the policy process directly.
 
 ## Evaluation
 
+Use the [RoboSandbox runner](../../evaluation/MIGRATION.md). Set `action_type` and the training run’s `checkpoint_seed` in `deploy.yml`. The launch seed controls the environment. Use `EVAL_ENV_TYPE=debug` for a simulated input stream. Set `NUM_ENVS` to select the number of parallel slots.
+
 ```bash
 cd XPolicyLab/policy/Spatial_Forcing
-bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <action_type> <seed> \
+bash eval.sh <bench_name> <task_name> <ckpt_name> <env_cfg_type> <seed> \
   <policy_gpu_id> <env_gpu_id> <policy_uv_env> <eval_env_conda_env>
 
 # Example: evaluate a trained cotrain checkpoint on stack_bowls
-bash eval.sh RoboDojo stack_bowls RoboDojo-cotrain-arx_x5-joint-0 arx_x5 joint 0 0 0 uv <eval_env_conda_env>
+bash eval.sh RoboDojo stack_bowls RoboDojo-cotrain-arx_x5-joint-0 arx_x5 0 0 0 uv <eval_env_conda_env>
 ```
 
 `<policy_uv_env>` replaces the usual `<policy_conda_env>` argument (see Installation). `ckpt_name` may be a checkpoint directory, an absolute path, a `checkpoints/...` path, or a run name under this adapter's `checkpoints/`.
-
-`EVAL_ENV_TYPE=debug` runs the offline wiring check (no simulator); leave it unset or set `EVAL_ENV_TYPE=sim` for RoboDojo simulation. For split-machine deployment via `setup_eval_policy_server.sh` / `setup_eval_env_client.sh`, follow the [Deployment Flow](../../README.md#-deployment-flow).
 
 ## Configuration
 
 `deploy.yml` keys to check before evaluation: `checkpoint_num`, `protocol`, `result_dir`, `obs_transform_pipeline`, `policy_uv_env_path`, `train_config_name`, `repo_id`.
 
-Environment variables used by the adapter scripts: `OPENPI_DATA_HOME` overrides the OpenPI cache location used by the policy server, and `UV_CACHE_DIR` overrides the uv cache used by `install.sh`.
+Environment variables used by the adapter scripts: `OPENPI_DATA_HOME` overrides the OpenPI cache location used by the policy process, and `UV_CACHE_DIR` overrides the uv cache used by `install.sh`.

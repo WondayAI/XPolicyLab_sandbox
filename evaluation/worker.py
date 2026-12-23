@@ -143,6 +143,8 @@ def policy_worker(command, episodes, timeout_s, *, stop=None, group_file=None):
                 host.settimeout(min(0.25, remaining))
                 try:
                     return host.recv(1)
+                except ConnectionResetError:
+                    return b""
                 except TimeoutError:
                     if process.poll() is not None:
                         return b""

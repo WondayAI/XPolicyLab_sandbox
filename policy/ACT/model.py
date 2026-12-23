@@ -1,3 +1,4 @@
+from XPolicyLab.utils.policy_io import policy_dimensions, pack_observation, unpack_action, policy_checkpoint
 import cv2
 import numpy as np
 import torch
@@ -5,42 +6,33 @@ from .detr.act_policy import ACT
 from argparse import Namespace
 
 from XPolicyLab.policy_template import ModelPolicy
-from XPolicyLab.utils.process_data import pack_robot_state, unpack_robot_state, get_robot_action_dim_info
 import os
 
 class Model(ModelPolicy):
+    max_num_envs = 1
 
     def __init__(self, model_cfg):
         self.camera_names = model_cfg.get('camera_names', [])
         model_cfg['camera_names'] = self.camera_names
 
-        self.model = self.get_model(model_cfg=model_cfg)
-        self.robot_action_dim_info = get_robot_action_dim_info(model_cfg['env_cfg_type'])
-        self.action_type = model_cfg['action_type']
+        self.robot_action_dim_info = policy_dimensions(model_cfg)
+        self.action_type = model_cfg["action_type"]
+        from XPolicyLab.utils.process_data import get_robot_state_schema
+        model_cfg["action_dim"] = sum(get_robot_state_schema(self.action_type, self.robot_action_dim_info).values())
+        os.environ["ACT_ACTION_DIM"] = str(model_cfg["action_dim"])
+        if not model_cfg.get("ckpt_dir"):
+            model_cfg["ckpt_dir"] = str(policy_checkpoint(model_cfg, __file__))
+        self.model = ACT(model_cfg, Namespace(**model_cfg))
 
-    def get_model(self, model_cfg):
-        if not model_cfg.get('ckpt_dir'):
-            if not model_cfg.get('ckpt_name'):
-                raise ValueError("ACT requires ckpt_name or ckpt_dir during evaluation.")
-            # ckpt_name is the full run directory name under checkpoints/.
-            model_cfg['ckpt_dir'] = os.path.join(
-                os.path.dirname(os.path.abspath(__file__)), 'checkpoints', str(model_cfg['ckpt_name']))
-        return ACT(model_cfg, Namespace(**model_cfg))
-
-    def update_obs(self, obs):
+    def update_obs(self, obs_list, env_ids=None):
+        obs, = obs_list
         encoded_obs = self.encode_obs(obs, self.action_type, self.robot_action_dim_info)
         self.model.update_obs(encoded_obs)
-    
-    # def update_obs_batch(self, obs_list): # TODO
-    #     pass
-    
-    def get_action(self):
-        actions = self.model.get_action()
-        action_list = unpack_robot_state(actions, self.action_type, self.robot_action_dim_info, source_type='obs')
-        return action_list
 
-    # def get_action_batch(self, env_idx_list): # TODO
-    #     pass
+    def get_action(self, env_ids=None):
+        actions = self.model.get_action()
+        action_list = unpack_action(actions, self.action_type, self.robot_action_dim_info)
+        return [action_list]
 
     def reset(self):
         # Reset temporal aggregation state if enabled
@@ -63,7 +55,7 @@ class Model(ModelPolicy):
             color = cv2.resize(observation["vision"][camera_name]["color"], (640, 480), interpolation=cv2.INTER_LINEAR)
             color = np.moveaxis(color, -1, 0) / 255.0
             res_dict[camera_name] = color
-        
-        res_dict["qpos"] = pack_robot_state(observation, action_type, robot_action_dim_info, source_type="obs")
+
+        res_dict["qpos"] = pack_observation(observation, action_type, robot_action_dim_info)
 
         return res_dict
